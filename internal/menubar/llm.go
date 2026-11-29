@@ -91,6 +91,11 @@ func llmBarColumns(status llm.Status, now time.Time) []llmColumn {
 // modelColumn is the menu bar column of one working or loading model.
 func modelColumn(model llm.Model) llmColumn {
 	column := llmColumn{Label: barModelName(model.Name)}
+	// A Claude Code session (the only kind with sessions) names its model only
+	// with its first answer; until then its name is just the project.
+	if model.Sessions > 0 && !strings.Contains(model.Name, " · ") {
+		column.Label = "LLM"
+	}
 	if !model.Busy() {
 		column.Value, column.Tone, column.Reserve = "load", "yellow", []string{"load"}
 		return column

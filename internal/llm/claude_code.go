@@ -21,8 +21,6 @@ import (
 const claudeActiveWindow = 10 * time.Minute
 
 // claudeBusyLimit ends a request that never got a logged answer.
-// shortcut: a local command (like /config) also logs a user line without a
-// request, so it shows as busy until then; parse the command lines if it matters.
 const claudeBusyLimit = 5 * time.Minute
 
 // claudeMinTokens leaves short answers out of the speed: in them the wait for
@@ -109,8 +107,9 @@ func (c *claudeCode) read(context.Context) (Server, error) {
 			errs = append(errs, fmt.Errorf("claude code log %s: %w", filepath.Base(path), err))
 			continue
 		}
-		// Only logs of real conversations, which have a working folder.
-		if session.project == "" {
+		// Only conversations with a working folder and a request: the session
+		// /clear starts holds just the command until the next question.
+		if session.project == "" || session.sent.IsZero() && session.answered.IsZero() {
 			continue
 		}
 		name := session.name()
@@ -165,6 +164,7 @@ type claudeEntry struct {
 	Type      string          `json:"type"`
 	Timestamp time.Time       `json:"timestamp"`
 	Cwd       string          `json:"cwd"`
+	IsMeta    bool            `json:"isMeta"` // a note by Claude Code, not a request
 	Message   json.RawMessage `json:"message"`
 }
 
@@ -195,12 +195,20 @@ func (s *claudeSession) add(line []byte) {
 		s.sent = later(s.sent, entry.Timestamp)
 	case "user":
 		var message claudeUserMessage
-		if json.Unmarshal(entry.Message, &message) == nil && isInterruption(message.Content) {
-			// Cancelled: no answer follows, so the session is not busy.
-			s.answered = later(s.answered, entry.Timestamp)
+		if entry.IsMeta || json.Unmarshal(entry.Message, &message) != nil {
 			return
 		}
-		s.sent = later(s.sent, entry.Timestamp)
+		text := messageText(message.Content)
+		switch {
+		case strings.HasPrefix(text, "[Request interrupted by user"):
+			// Cancelled: no answer follows, so the session is not busy.
+			s.answered = later(s.answered, entry.Timestamp)
+		case strings.HasPrefix(text, "<command-name>"), strings.HasPrefix(text, "<local-command-"):
+			// A slash command: a local one (/clear) sends nothing; one that
+			// reaches the model logs an api-request, which counts instead.
+		default:
+			s.sent = later(s.sent, entry.Timestamp)
+		}
 	case "assistant":
 		var response claudeResponse
 		if json.Unmarshal(entry.Message, &response) != nil || response.Usage == nil {
@@ -261,20 +269,20 @@ func sessionsStatus(name string, sessions []*claudeSession, now time.Time) Model
 	return model
 }
 
-// isInterruption reports whether a user message is Claude Code's note that a
-// request was cancelled; content is a string or a list of content blocks.
-func isInterruption(content json.RawMessage) bool {
+// messageText is the text a user message starts with; content is a string or a
+// list of content blocks ("" for a tool result, which has no text).
+func messageText(content json.RawMessage) string {
 	var text string
-	if json.Unmarshal(content, &text) != nil {
-		var blocks []struct {
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(content, &blocks) != nil || len(blocks) == 0 {
-			return false
-		}
-		text = blocks[0].Text
+	if json.Unmarshal(content, &text) == nil {
+		return text
 	}
-	return strings.HasPrefix(text, "[Request interrupted by user")
+	var blocks []struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(content, &blocks) != nil || len(blocks) == 0 {
+		return ""
+	}
+	return blocks[0].Text
 }
 
 func later(a, b time.Time) time.Time {

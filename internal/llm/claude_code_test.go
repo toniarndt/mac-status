@@ -150,6 +150,51 @@ func TestClaudeCodeReadMergesSessions(t *testing.T) {
 	}
 }
 
+// A local command like /clear logs user lines but sends nothing to the model,
+// so it must not make the session busy; a command that does reach the model
+// logs an api-request and is busy.
+func TestClaudeCodeReadLocalCommand(t *testing.T) {
+	log := newClaudeLog(t)
+	log.user(0, "hello")
+	log.assistant(4*time.Second, "msg_1", 400)
+	log.add(10*time.Second, `{"type":"user","isMeta":true,"timestamp":"%s","cwd":"/Users/me/app","message":{"role":"user","content":"<local-command-caveat>The command below was run directly</local-command-caveat>"}}`)
+	log.user(10*time.Second, "<command-name>/clear</command-name>")
+	log.user(10*time.Second, "<local-command-stdout></local-command-stdout>")
+	now := log.start.Add(20 * time.Second)
+	log.touch(now)
+	reader := log.reader(now)
+	if model := readOne(t, reader); model.Busy() {
+		t.Errorf("model = %+v, want not busy after /clear", model)
+	}
+	log.user(30*time.Second, "<command-name>/review</command-name>")
+	log.add(31*time.Second, `{"type":"api-request","timestamp":"%s","id":"r2"}`)
+	now = log.start.Add(35 * time.Second)
+	log.touch(now)
+	reader.now = func() time.Time { return now }
+	if model := readOne(t, reader); !model.Busy() {
+		t.Errorf("model = %+v, want busy for a command sent to the model", model)
+	}
+}
+
+// The session /clear starts has no request yet; it stays hidden until it has.
+func TestClaudeCodeReadClearedSession(t *testing.T) {
+	log := newClaudeLog(t)
+	log.add(0, `{"type":"user","isMeta":true,"timestamp":"%s","cwd":"/Users/me/app","message":{"role":"user","content":"<local-command-caveat>The command below was run directly</local-command-caveat>"}}`)
+	log.user(0, "<command-name>/clear</command-name>")
+	now := log.start.Add(5 * time.Second)
+	log.touch(now)
+	reader := log.reader(now)
+	if server, err := reader.read(context.Background()); !errors.Is(err, errNotRunning) {
+		t.Errorf("server = %+v, err = %v; want the empty session hidden", server, err)
+	}
+	log.user(10*time.Second, "hello")
+	reader.now = func() time.Time { return log.start.Add(12 * time.Second) }
+	log.touch(log.start.Add(12 * time.Second))
+	if model := readOne(t, reader); model.Name != "app" || !model.Busy() {
+		t.Errorf("model = %+v, want app, busy after its first request", model)
+	}
+}
+
 // A new session has no model until its first answer, but is busy already.
 func TestClaudeCodeReadFirstRequest(t *testing.T) {
 	log := newClaudeLog(t)
