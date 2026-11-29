@@ -63,7 +63,7 @@ var latestLLMStatus atomic.Pointer[llm.Status]
 // withLLMColumn fills the LLM column of texts from the last LLM reading.
 func withLLMColumn(texts statusBarTexts) statusBarTexts {
 	if llmStatus := latestLLMStatus.Load(); llmStatus != nil {
-		texts.LLMLabel, texts.LLM, texts.LLMTone = llmBarTexts(*llmStatus)
+		texts.LLM = llmBarColumns(*llmStatus)
 	}
 	return texts
 }

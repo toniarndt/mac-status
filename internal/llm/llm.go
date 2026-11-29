@@ -19,8 +19,14 @@ import (
 	"github.com/toniarndt/mac-status/internal/errlog"
 )
 
-// requestTimeout keeps a hanging server from delaying the menu bar update.
-const requestTimeout = 800 * time.Millisecond
+// requestTimeout keeps a hanging server from holding up the next poll. A busy
+// oMLX can take over a second to answer, and the LLM loop has its own 2 seconds.
+const requestTimeout = 1500 * time.Millisecond
+
+// staleReadings is how many failed polls in a row still show a server's last
+// state, so a server too busy to answer once does not drop out of the menu bar
+// (which would also change the item's width and close an open menu).
+const staleReadings = 3
 
 // retryInterval is how often a server that is not running is probed again.
 const retryInterval = 10 * time.Second
@@ -45,6 +51,18 @@ func (p Prefill) Progress() float64 {
 type Generation struct {
 	Tokens int     // output tokens so far
 	Speed  float64 // tokens per second
+	// Time since the last output token; 0 when unknown. A long pause means
+	// the request hangs, e.g. its client stopped reading or memory runs out.
+	SinceLastToken time.Duration
+}
+
+// stallAfter is how long a generation may go without a token before it counts
+// as stalled; a working model emits several per second.
+const stallAfter = 10 * time.Second
+
+// Stalled reports whether the request has not produced a token for a while.
+func (g Generation) Stalled() bool {
+	return g.SinceLastToken >= stallAfter
 }
 
 // Model is one loaded (or loading) model.
@@ -73,6 +91,9 @@ type Server struct {
 	Models      []Model
 	MemoryUsed  uint64 // bytes taken by models
 	MemoryLimit uint64 // 0 when unlimited or unknown
+	// MemoryPressure is the server's own verdict on its model memory: "" or
+	// "ok", "soft" (it starts evicting) or "hard" (over its ceiling; requests stall).
+	MemoryPressure string
 	// Session totals; HasTotals is false for servers that do not report them.
 	HasTotals          bool
 	PromptTokens       uint64
@@ -177,6 +198,8 @@ type probe struct {
 	provider provider
 	nextTry  time.Time
 	errors   errlog.Logger
+	last     *Server // last good reading
+	failures int     // failed polls since then
 }
 
 // Monitor polls all known servers. The zero value is not usable; call NewMonitor.
@@ -213,13 +236,18 @@ func (m *Monitor) Read() Status {
 			// A server that is not running is normal, not an error worth logging.
 			if err != nil && notRunning(err) {
 				p.nextTry = now.Add(retryInterval)
+				p.last, p.failures = nil, 0
 				return
 			}
 			p.errors.Report(err)
 			if err != nil {
+				p.failures++
+				if p.last != nil && p.failures <= staleReadings {
+					servers[i] = p.last
+				}
 				return
 			}
-			p.errors.Report(nil)
+			p.last, p.failures = &server, 0
 			servers[i] = &server
 		}()
 	}
