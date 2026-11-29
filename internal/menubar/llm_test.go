@@ -26,36 +26,66 @@ func llmFooterTexts(graph menuGraph) []string {
 	return texts
 }
 
-func TestLLMBarTexts(t *testing.T) {
+// columnTexts writes columns as "label/value/tone" for compact expectations.
+func columnTexts(columns []llmColumn) []string {
+	texts := make([]string, len(columns))
+	for i, column := range columns {
+		texts[i] = column.Label + "/" + column.Value + "/" + column.Tone
+	}
+	return texts
+}
+
+func TestLLMBarColumns(t *testing.T) {
 	server := func(models ...llm.Model) llm.Status {
 		return llm.Status{Servers: []llm.Server{{Name: "oMLX", Live: true, Models: models}}}
 	}
+	writing := func(name string, tokens int, speed float64) llm.Model {
+		return llm.Model{Name: name, Generations: []llm.Generation{{Tokens: tokens, Speed: speed}}}
+	}
+	stalled := llm.Model{Name: "Qwen3.8-27B-oQ4e-mtp", Generations: []llm.Generation{{Tokens: 2509, SinceLastToken: time.Minute}}}
 	tests := []struct {
-		name               string
-		status             llm.Status
-		label, value, tone string
+		name   string
+		status llm.Status
+		want   []string
 	}{
-		{"no server", llm.Status{}, "", "", ""},
-		{"no model loaded", server(), "LLM", "–", ""},
+		{"no server", llm.Status{}, []string{}},
+		{"no model loaded", server(), []string{"LLM/–/"}},
 		// Without live data a loaded model may be busy, so it must not claim "idle".
-		{"no live data", llm.Status{Servers: []llm.Server{{Name: "Ollama", Models: []llm.Model{{Name: "a"}}}}}, "LLM", "on", ""},
-		{"idle", server(llm.Model{Name: "a"}), "LLM", "idle", ""},
-		{"loading", server(llm.Model{Loading: true}), "LLM", "load", "yellow"},
-		{"generating", server(llm.Model{Generations: []llm.Generation{{Speed: 65.4}}}), "GEN", "65t/s", "green"},
+		{"no live data", llm.Status{Servers: []llm.Server{{Name: "Ollama", Models: []llm.Model{{Name: "a"}}}}}, []string{"LLM/on/"}},
+		{"idle", server(llm.Model{Name: "a"}), []string{"LLM/idle/"}},
+		{"loading", server(llm.Model{Name: "Qwen3.8-27B-oQ4e-mtp", Loading: true}), []string{"Qwen3.8-27B/load/yellow"}},
+		{"tokens and speed of the fastest request", server(llm.Model{Name: "Qwen3.8-27B-oQ4e-mtp", Generations: []llm.Generation{
+			{Tokens: 80, Speed: 20}, {Tokens: 2509, Speed: 65.4},
+		}}), []string{"Qwen3.8-27B/GEN 2.5K 65t/s/green"}},
 		// The first reading of an Ollama request has no speed yet.
-		{"generating, speed not measured yet", server(llm.Model{Generations: []llm.Generation{{Tokens: 10}}}), "GEN", "…", "green"},
+		{"speed not measured yet", server(writing("a", 10, 0)), []string{"a/GEN 10/green"}},
 		// Ollama does not know the prompt size while it reads it: show the tokens done.
-		{"prefill size unknown", server(llm.Model{Prefills: []llm.Prefill{{Processed: 1556}}}), "PP", "1.6K", "green"},
-		{"prefill wins", server(llm.Model{
-			Prefills:    []llm.Prefill{{Processed: 41, Total: 100}},
-			Generations: []llm.Generation{{Speed: 65}},
-		}), "PP", "41%", "green"},
+		{"prefill size unknown", server(llm.Model{Name: "llama3:8b", Prefills: []llm.Prefill{{Processed: 1556}}}), []string{"llama3:8b/PP 1.6K/green"}},
+		{"stalled", server(stalled), []string{"Qwen3.8-27B/GEN 2.5K stalled/yellow"}},
+		{"one column per active model, prompt first, stalled last", server(
+			llm.Model{Name: "bge-m3-mlx-fp16"},
+			stalled,
+			writing("gemma-4-31B-it-oQ4e", 1200, 30),
+			llm.Model{Name: "llama3:8b", Loading: true},
+			llm.Model{Name: "mlx-community/Llama-3.2-1B-4bit", Prefills: []llm.Prefill{{Processed: 31_000, Total: 77_000}}},
+		), []string{
+			"Llama-3.2-1B/PP 40% 31K/77K/green",
+			"gemma-4-31B/GEN 1.2K 30t/s/green",
+			"llama3:8b/load/yellow",
+			"Qwen3.8-27B/GEN 2.5K stalled/yellow",
+		}},
+		{"models of several servers", llm.Status{Servers: []llm.Server{
+			{Name: "oMLX", Live: true, Models: []llm.Model{writing("gemma-4-31B-it", 5, 30)}},
+			{Name: "Ollama", Live: true, Models: []llm.Model{writing("qwen3:30b-a3b", 7, 50)}},
+		}}, []string{"gemma-4-31B/GEN 5 30t/s/green", "qwen3:30b/GEN 7 50t/s/green"}},
+		{"more models than fit", server(
+			writing("m1", 1, 1), writing("m2", 2, 2), writing("m3", 3, 3), writing("m4", 4, 4), writing("m5", 5, 5), writing("m6", 6, 6),
+		), []string{"m1/GEN 1 1t/s/green", "m2/GEN 2 2t/s/green", "m3/GEN 3 3t/s/green", "m4 +2/GEN 4 4t/s/green"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			label, value, tone := llmBarTexts(test.status)
-			if label != test.label || value != test.value || tone != test.tone {
-				t.Errorf("llmBarTexts() = %q, %q, %q; want %q, %q, %q", label, value, tone, test.label, test.value, test.tone)
+			if got := columnTexts(llmBarColumns(test.status)); !slices.Equal(got, test.want) {
+				t.Errorf("llmBarColumns() = %q, want %q", got, test.want)
 			}
 		})
 	}
@@ -167,4 +197,21 @@ func TestNewLLMGraph(t *testing.T) {
 			t.Errorf("title = %q, want LLM", graph.Title)
 		}
 	})
+}
+
+func TestBarModelName(t *testing.T) {
+	tests := map[string]string{
+		"Qwen3.8-27B-oQ4e-mtp":                     "Qwen3.8-27B",
+		"gemma-4-31B-it-qat-uncensored-heretic":    "gemma-4-31B",
+		"mlx-community/Llama-3.2-1B-Instruct-4bit": "Llama-3.2-1B",
+		"qwen3:30b-a3b-q4_K_M":                     "qwen3:30b",
+		"llama3.1:latest":                          "llama3.1",
+		"bge-m3-mlx-fp16":                          "bge-m3-mlx-fp16",
+		"some-really-long-model-name-without-size": "some-really-lon…",
+	}
+	for name, want := range tests {
+		if got := barModelName(name); got != want {
+			t.Errorf("barModelName(%q) = %q, want %q", name, got, want)
+		}
+	}
 }

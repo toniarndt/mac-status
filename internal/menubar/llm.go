@@ -2,6 +2,9 @@ package menubar
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/toniarndt/mac-status/internal/llm"
@@ -17,43 +20,149 @@ const maxModelNameLength = 26
 // make the menu taller than the screen.
 const maxRequestLines = 4
 
-// llmBarTexts is the menu bar column: "PP/41%" while a prompt is processed
-// ("PP/1.6K" tokens done when its size is unknown),
-// "GEN/65t/s" while tokens are generated, "LLM/load" while a model loads,
-// "LLM/–" without a loaded model, "LLM/on" when no server reports live data
-// (a loaded model may be busy) and "LLM/idle" otherwise. Without a running
-// server the column is left out.
+// maxBarModelNameLength keeps the model name in the menu bar about as wide as
+// the network column.
+const maxBarModelNameLength = 16
+
+// maxBarModels limits the LLM columns, so a busy server cannot push the rest
+// of the menu bar off the screen.
+const maxBarModels = 4
+
+// llmBarColumns is one menu bar column per working or loading model: its name
+// on top and what it does below (see modelActivity), or "load" in yellow. They
+// are ordered by what matters most (see activityRank), and the last one says
+// "+2" when more models work than fit. With nothing in progress there is one
+// column: "LLM/–" without a loaded model, "LLM/on" when no server reports live
+// data (a loaded model may be busy) and "LLM/idle" otherwise. Without a running
+// server there is none.
 // shortcut: with one server with and one without live data, "idle" only covers
 // the one with live data.
-func llmBarTexts(status llm.Status) (label, value, tone string) {
+func llmBarColumns(status llm.Status) []llmColumn {
 	if len(status.Servers) == 0 {
-		return "", "", ""
+		return nil
 	}
-	// Prefill goes first: it is what keeps the reply from starting.
-	if processed, total, ok := status.PrefillTokens(); ok {
-		// Ollama does not know the prompt size while it reads it.
+	var active []llm.Model
+	for _, model := range status.Models() {
+		if model.Busy() || model.Loading {
+			active = append(active, model)
+		}
+	}
+	if len(active) == 0 {
+		switch {
+		case len(status.Models()) == 0:
+			return []llmColumn{{Label: "LLM", Value: "–"}}
+		case !status.Live():
+			return []llmColumn{{Label: "LLM", Value: "on"}}
+		default:
+			return []llmColumn{{Label: "LLM", Value: "idle"}}
+		}
+	}
+	// Stable, so models of the same rank keep their place from one update to the next.
+	slices.SortStableFunc(active, func(a, b llm.Model) int { return activityRank(b) - activityRank(a) })
+	shown := active[:min(len(active), maxBarModels)]
+	columns := make([]llmColumn, len(shown))
+	for i, model := range shown {
+		columns[i].Label = barModelName(model.Name)
+		if model.Busy() {
+			columns[i].Value, columns[i].Tone = modelActivity(model)
+		} else {
+			columns[i].Value, columns[i].Tone = "load", "yellow"
+		}
+	}
+	if hidden := len(active) - len(shown); hidden > 0 {
+		columns[len(columns)-1].Label += fmt.Sprintf(" +%d", hidden)
+	}
+	return columns
+}
+
+// activityRank orders the LLM columns: a model reading a prompt first, as that
+// keeps a reply from starting, then one writing, then one loading, then one
+// whose requests all stalled.
+func activityRank(model llm.Model) int {
+	if len(model.Prefills) > 0 {
+		return 3
+	}
+	for _, generation := range model.Generations {
+		if !generation.Stalled() {
+			return 2
+		}
+	}
+	if !model.Busy() && model.Loading {
+		return 1
+	}
+	return 0
+}
+
+// modelActivity is the bottom line of the menu bar column and its tone:
+// "PP 41% 31K/77K" while the model reads a prompt ("PP 1.6K" tokens done when
+// the size is unknown, as with Ollama), "GEN 2.5K 65t/s" with the tokens written
+// so far while it writes ("GEN 2.5K" before the first speed reading), and
+// "GEN 2.5K stalled" in yellow when the request has stopped producing tokens.
+func modelActivity(model llm.Model) (string, string) {
+	if len(model.Prefills) > 0 {
+		processed, total := 0, 0
+		for _, prefill := range model.Prefills {
+			processed += prefill.Processed
+			total += prefill.Total
+		}
 		if total == 0 {
-			return "PP", formatCount(float64(processed)), "green"
+			return "PP " + formatCount(float64(processed)), "green"
 		}
-		return "PP", formatPercent(min(float64(processed)/float64(total), 1) * 100), "green"
+		percent := formatPercent(min(float64(processed)/float64(total), 1) * 100)
+		return fmt.Sprintf("PP %s %s/%s", percent, formatCount(float64(processed)), formatCount(float64(total))), "green"
 	}
-	if status.Generating() {
+	generation := shownGeneration(model.Generations)
+	tokens := "GEN " + formatCount(float64(generation.Tokens))
+	switch {
+	case generation.Stalled():
+		return tokens + " stalled", "yellow"
+	case generation.Speed > 0:
+		return tokens + " " + formatCount(generation.Speed) + "t/s", "green"
+	default:
 		// 0 means not measured yet (see requestLine).
-		if speed := status.GenerationSpeed(); speed > 0 {
-			return "GEN", formatCount(speed) + "t/s", "green"
+		return tokens, "green"
+	}
+}
+
+// shownGeneration picks the request the menu bar follows: a working one before
+// a stalled one, then the fastest.
+func shownGeneration(generations []llm.Generation) llm.Generation {
+	shown := generations[0]
+	for _, generation := range generations[1:] {
+		if shown.Stalled() && !generation.Stalled() ||
+			shown.Stalled() == generation.Stalled() && generation.Speed > shown.Speed {
+			shown = generation
 		}
-		return "GEN", "…", "green"
 	}
-	if status.Loading() {
-		return "LLM", "load", "yellow"
+	return shown
+}
+
+// parameterCount matches a model size like "27B", "0.6b" or "350M".
+var parameterCount = regexp.MustCompile(`^\d+(\.\d+)?[bBmM]$`)
+
+// barModelName shortens a model name for the menu bar: no organization
+// ("mlx-community/"), no ":latest", and nothing after the parameter count, which
+// is usually quantization and format ("Qwen3.8-27B-oQ4e-mtp" → "Qwen3.8-27B",
+// "qwen3:30b-a3b-q4_K_M" → "qwen3:30b"). Names without one are cut with "…".
+func barModelName(name string) string {
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
 	}
-	if len(status.Models()) == 0 {
-		return "LLM", "–", ""
+	name = strings.TrimSuffix(name, ":latest")
+	segments := strings.Split(name, "-")
+	for i, segment := range segments {
+		// Ollama puts the size in the tag: "qwen3:30b".
+		_, tag, _ := strings.Cut(segment, ":")
+		if i > 0 && parameterCount.MatchString(segment) || parameterCount.MatchString(tag) {
+			name = strings.Join(segments[:i+1], "-")
+			break
+		}
 	}
-	if !status.Live() {
-		return "LLM", "on", ""
+	runes := []rune(name)
+	if len(runes) <= maxBarModelNameLength {
+		return name
 	}
-	return "LLM", "idle", ""
+	return string(runes[:maxBarModelNameLength-1]) + "…"
 }
 
 // tokenSeries labels a token rate like "Gen 65 t/s".
@@ -166,8 +275,23 @@ func prefillLine(prefill llm.Prefill) footerLine {
 }
 
 // generationLine: "  Gen 412 tok · 65 t/s".
+// A stalled request says so in yellow: "  Gen 2.5K tok · stalled 1m".
 func generationLine(generation llm.Generation) footerLine {
-	return requestLine(fmt.Sprintf("  Gen %s tok", formatCount(float64(generation.Tokens))), generation.Speed)
+	text := fmt.Sprintf("  Gen %s tok", formatCount(float64(generation.Tokens)))
+	if generation.Stalled() {
+		line := plainLine(text)
+		line.Parts = append(line.Parts, footerPart{Text: "stalled " + formatStall(generation.SinceLastToken), Tone: "yellow"})
+		return line
+	}
+	return requestLine(text, generation.Speed)
+}
+
+// formatStall: "45s", "3m".
+func formatStall(pause time.Duration) string {
+	if pause < time.Minute {
+		return formatSeconds(pause.Seconds())
+	}
+	return formatUptime(pause)
 }
 
 // requestLine is a green request line with its speed. A speed of 0 is never
@@ -197,6 +321,13 @@ func modelMemoryLine(server llm.Server, named bool) footerLine {
 	line := plainLine("Models " + amount)
 	if named {
 		line = plainLine(server.Name, amount)
+	}
+	// Over the soft limit the server evicts caches, over the hard one requests stall.
+	switch server.MemoryPressure {
+	case "soft":
+		line.Parts = append(line.Parts, footerPart{Text: "pressure: soft", Tone: "orange"})
+	case "hard":
+		line.Parts = append(line.Parts, footerPart{Text: "pressure: hard", Tone: "red"})
 	}
 	if server.MemoryLimit > 0 {
 		line.Fill = float64(server.MemoryUsed) / float64(server.MemoryLimit)

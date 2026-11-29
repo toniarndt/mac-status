@@ -101,6 +101,10 @@ type omlxStatus struct {
 
 type omlxActivity struct {
 	ActiveModels struct {
+		MemoryPressure struct {
+			Enabled bool   `json:"enabled"`
+			Level   string `json:"pressure_level"`
+		} `json:"memory_pressure"`
 		Models []struct {
 			ID          string   `json:"id"`
 			ActualSize  uint64   `json:"actual_size"`
@@ -119,8 +123,9 @@ type omlxActivity struct {
 				CachedTokens int      `json:"cached_tokens"`
 			} `json:"prefilling"`
 			Generating []struct {
-				Tokens int      `json:"generated_tokens"`
-				Speed  *float64 `json:"tokens_per_second"`
+				Tokens         int      `json:"generated_tokens"`
+				Speed          *float64 `json:"tokens_per_second"`
+				SinceLastToken *float64 `json:"last_activity_age_seconds"`
 			} `json:"generating"`
 		} `json:"models"`
 	} `json:"active_models"`
@@ -158,6 +163,9 @@ func omlxServer(status omlxStatus, activity omlxActivity) Server {
 	if status.ModelMemoryMax != nil {
 		server.MemoryLimit = *status.ModelMemoryMax
 	}
+	if pressure := activity.ActiveModels.MemoryPressure; pressure.Enabled {
+		server.MemoryPressure = pressure.Level
+	}
 	for _, m := range activity.ActiveModels.Models {
 		model := Model{Name: m.ID, Size: m.ActualSize, Loading: m.IsLoading, Waiting: m.Waiting}
 		if model.Size == 0 {
@@ -182,6 +190,9 @@ func omlxServer(status omlxStatus, activity omlxActivity) Server {
 			generation := Generation{Tokens: g.Tokens}
 			if g.Speed != nil {
 				generation.Speed = *g.Speed
+			}
+			if g.SinceLastToken != nil {
+				generation.SinceLastToken = time.Duration(*g.SinceLastToken * float64(time.Second))
 			}
 			model.Generations = append(model.Generations, generation)
 		}
