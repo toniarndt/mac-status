@@ -13,15 +13,16 @@ import (
 
 const updateInterval = 2 * time.Second
 
-// Run shows the menu bar item and blocks forever. AppKit needs the main thread,
+// Run shows the menu bar item, with version at the bottom of its menu, and
+// blocks forever. AppKit needs the main thread,
 // which this package locks in its init, so call Run from main.
-func Run() {
-	go updateLoop()
+func Run(version string) {
+	go updateLoop(version)
 	go llmUpdateLoop()
 	runStatusBar()
 }
 
-func updateLoop() {
+func updateLoop(version string) {
 	var sampler stats.Sampler
 	// A failure that repeats every 2 seconds is logged once, not on every update.
 	var sampleErrors errlog.Logger
@@ -51,6 +52,7 @@ func updateLoop() {
 		setGraph(diskGraphIndex, newDiskGraph(read, written, current.Disk))
 		setGraph(batteryGraphIndex, newBatteryGraph(current.Battery, current.System))
 		setGraph(systemGraphIndex, newSystemGraph(current.System))
+		setGraph(versionGraphIndex, newVersionGraph(version))
 	}
 }
 
@@ -61,7 +63,7 @@ var latestLLMStatus atomic.Pointer[llm.Status]
 // withLLMColumn fills the LLM column of texts from the last LLM reading.
 func withLLMColumn(texts statusBarTexts) statusBarTexts {
 	if llmStatus := latestLLMStatus.Load(); llmStatus != nil {
-		texts.LLMLabel, texts.LLM, texts.LLMTone = llmBarTexts(*llmStatus)
+		texts.LLM = llmBarColumns(*llmStatus, time.Now())
 	}
 	return texts
 }

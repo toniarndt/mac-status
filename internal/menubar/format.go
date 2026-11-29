@@ -12,21 +12,29 @@ const (
 	gigabyte = 1e9     // disk, counted like Finder
 )
 
+// llmColumn is an LLM column of the menu bar: a model's name over what it does.
+type llmColumn struct {
+	Label string `json:"label"` // "Qwen3.8-27B", or "LLM" when no model works
+	Value string `json:"value"` // "PP 41% 31K/77K", "GEN 2.5K 65t/s", "idle"…
+	Tone  string `json:"tone,omitempty"`
+	// Reserve lists the widest texts the column can show; it keeps the width of
+	// the widest, so it does not jump while the numbers change.
+	Reserve []string `json:"reserve"`
+}
+
 // statusBarTexts is the menu bar item, sent to AppKit as JSON. A tone marks its
 // value: "orange" or "red" draws high load as a badge, "green" colors LLM
-// activity and "yellow" a model that is loading.
+// activity and "yellow" a model that is loading or stalled.
 type statusBarTexts struct {
-	CPU        string `json:"cpu"`
-	CPUTone    string `json:"cpuTone,omitempty"`
-	Memory     string `json:"memory"`
-	MemoryTone string `json:"memoryTone,omitempty"`
-	GPU        string `json:"gpu,omitempty"` // empty hides the GPU column
-	GPUTone    string `json:"gpuTone,omitempty"`
-	LLMLabel   string `json:"llmLabel,omitempty"` // "PP", "GEN" or "LLM"
-	LLM        string `json:"llm,omitempty"`      // empty hides the LLM column
-	LLMTone    string `json:"llmTone,omitempty"`
-	Sent       string `json:"sent"`
-	Received   string `json:"received"`
+	CPU        string      `json:"cpu"`
+	CPUTone    string      `json:"cpuTone,omitempty"`
+	Memory     string      `json:"memory"`
+	MemoryTone string      `json:"memoryTone,omitempty"`
+	GPU        string      `json:"gpu,omitempty"` // empty hides the GPU column
+	GPUTone    string      `json:"gpuTone,omitempty"`
+	LLM        []llmColumn `json:"llm,omitempty"` // up to two working models, or "LLM/idle"; none without a server
+	Sent       string      `json:"sent"`
+	Received   string      `json:"received"`
 }
 
 var unknownStatus = statusBarTexts{CPU: "?", Memory: "?", GPU: "?", Sent: "?", Received: "?"}

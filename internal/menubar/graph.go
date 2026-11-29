@@ -187,6 +187,12 @@ func newSystemGraph(system stats.SystemInfo) menuGraph {
 	return menuGraph{Footer: []footerLine{line}}
 }
 
+// newVersionGraph is the last grey line of the menu: "mac-status v0.3.0". A block
+// of its own, so it keeps the same distance as the blocks above it.
+func newVersionGraph(version string) menuGraph {
+	return menuGraph{Footer: []footerLine{plainLine("mac-status " + version)}}
+}
+
 // batteryParts: "7:18 left", "1:05 to full", "Charging", "Charged" or "On power";
 // the charge itself is shown next to the bar.
 func batteryParts(battery stats.BatteryInfo) []string {

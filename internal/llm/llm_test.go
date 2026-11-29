@@ -22,7 +22,7 @@ import (
 
 // Built from the oMLX source (omlx/prefill_progress.py, engine_pool.py): one
 // model prefilling and generating, one idle.
-const omlxActivityJSON = `{"active_models": {"models": [
+const omlxActivityJSON = `{"active_models": {"memory_pressure": {"enabled": true, "pressure_level": "hard"}, "models": [
 	{"id": "Qwen3.8-27B", "actual_size": 17613889360, "estimated_size": 18393304412,
 	 "is_loading": false, "waiting_requests": 1, "idle_seconds": 5.0, "ttl_remaining_seconds": null,
 	 "prefilling": [{"request_id": "a", "processed": 500, "total": 1000, "speed": 6800.5, "eta": 0.1,
@@ -77,7 +77,7 @@ func TestOMLXRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if server.Name != "oMLX 0.8.4" || !server.Live || !server.HasTotals || server.CacheEfficiency != 5.7 || server.MemoryLimit != 33285996544 {
+	if server.Name != "oMLX 0.8.4" || !server.Live || !server.HasTotals || server.CacheEfficiency != 5.7 || server.MemoryLimit != 33285996544 || server.MemoryPressure != "hard" {
 		t.Errorf("server = %+v", server)
 	}
 	if len(server.Models) != 2 {
@@ -512,5 +512,31 @@ func TestMonitorRetry(t *testing.T) {
 				t.Errorf("reads = %d, want %d", provider.reads, test.wantReads)
 			}
 		})
+	}
+}
+
+// fakeProvider answers with the next error from errs, or with server when it is nil.
+type fakeProvider struct {
+	server Server
+	errs   []error
+}
+
+func (f *fakeProvider) read(context.Context) (Server, error) {
+	err := f.errs[0]
+	f.errs = f.errs[1:]
+	return f.server, err
+}
+
+// A busy server that misses a few polls keeps its last state, so the menu bar
+// column does not flicker; after staleReadings misses it drops out.
+func TestMonitorKeepsStaleReadings(t *testing.T) {
+	timeout := context.DeadlineExceeded
+	fake := &fakeProvider{server: Server{Name: "oMLX"}, errs: []error{nil, timeout, timeout, timeout, timeout, nil}}
+	monitor := &Monitor{probes: []*probe{{provider: fake}}}
+	want := []int{1, 1, 1, 1, 0, 1}
+	for i, servers := range want {
+		if got := len(monitor.Read().Servers); got != servers {
+			t.Errorf("poll %d: %d servers, want %d", i, got, servers)
+		}
 	}
 }
