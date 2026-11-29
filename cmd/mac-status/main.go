@@ -4,6 +4,9 @@ package main
 
 import "github.com/toniarndt/mac-status/internal/menubar"
 
+// version is set by scripts/build.sh; other builds show "dev".
+var version = "dev"
+
 func main() {
-	menubar.Run()
+	menubar.Run(version)
 }

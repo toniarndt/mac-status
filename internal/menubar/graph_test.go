@@ -198,6 +198,13 @@ func TestNewSystemGraph(t *testing.T) {
 	}
 }
 
+func TestNewVersionGraph(t *testing.T) {
+	graph := newVersionGraph("v0.3.0")
+	if graph.Title != "" || !slices.Equal(footerTexts(graph), []string{"mac-status v0.3.0"}) {
+		t.Errorf("newVersionGraph() = %q %q, want no title and [mac-status v0.3.0]", graph.Title, footerTexts(graph))
+	}
+}
+
 func TestHealthLine(t *testing.T) {
 	tests := []struct {
 		condition string

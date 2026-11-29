@@ -16,8 +16,9 @@ static NSInteger infoItemCount = 0;
 
 @class GraphView;
 
-// Graph menu items: usage, LLM, network, disk, battery, system line (see the graph indexes in Go).
-#define graphCount 6
+// Graph menu items: usage, LLM, network, disk, battery, system line, version line
+// (see the graph indexes in Go).
+#define graphCount 7
 static GraphView *graphViews[graphCount];
 // Roughly the left inset of menu item text, so graphs line up with the info lines.
 static const CGFloat graphInset = 16;
@@ -27,6 +28,7 @@ static const CGFloat graphFooterHeight = 14;
 static const CGFloat capacityBarWidth = 80;
 
 static NSColor *toneColor(NSString *tone);
+static NSArray *arrayOrEmpty(id value);
 
 static NSDictionary *barAttributes(NSColor *color) {
 	NSFont *font = [NSFont monospacedDigitSystemFontOfSize:9 weight:NSFontWeightRegular];
@@ -270,7 +272,7 @@ static NSAttributedString *footerText(NSArray<NSDictionary *> *parts, CGFloat fo
 // fill > 0 a capacity bar of fixed width with its percentage at the right edge,
 // so the disk and battery bars line up.
 static void drawFooterLine(NSDictionary *line, NSRect area) {
-	NSArray<NSDictionary *> *parts = line[@"parts"];
+	NSArray<NSDictionary *> *parts = arrayOrEmpty(line[@"parts"]);
 	CGFloat fill = [line[@"fill"] doubleValue];
 	NSString *fillLabel = line[@"fillLabel"];
 	NSDictionary *labelAttributes = @{
@@ -598,7 +600,7 @@ static void setGraph(int index, const char *json) {
 			[parts addObject:part[@"text"]];
 		}
 		for (NSDictionary *line in arrayOrEmpty(graph[@"footer"])) {
-			for (NSDictionary *part in line[@"parts"]) {
+			for (NSDictionary *part in arrayOrEmpty(line[@"parts"])) {
 				[parts addObject:part[@"text"]];
 			}
 		}
@@ -653,10 +655,11 @@ const (
 	diskGraphIndex    = 3
 	batteryGraphIndex = 4
 	systemGraphIndex  = 5
+	versionGraphIndex = 6
 )
 
 // graphErrors keeps a failing graph from writing the same error every 2 seconds.
-var graphErrors [systemGraphIndex + 1]errlog.Logger
+var graphErrors [versionGraphIndex + 1]errlog.Logger
 
 func setGraph(index int, graph menuGraph) {
 	data, err := json.Marshal(graph)
