@@ -16,8 +16,9 @@ static NSInteger infoItemCount = 0;
 
 @class GraphView;
 
-// Graph menu items: usage, network, disk, battery, system line (see the graph indexes in Go).
-#define graphCount 5
+// Graph menu items: usage, LLM, network, disk, battery, system line (see the graph indexes in Go).
+#define graphCount 6
+#define llmGraphIndex 1
 static GraphView *graphViews[graphCount];
 // Roughly the left inset of menu item text, so graphs line up with the info lines.
 static const CGFloat graphInset = 16;
@@ -47,12 +48,12 @@ static void drawStacked(NSString *top, NSString *bottom, CGFloat x, CGFloat heig
 	[top drawAtPoint:NSMakePoint(x, bottomY + lineHeight) withAttributes:topAttributes];
 }
 
-// Renders the columns "CPU/12%", "RAM/61%", "GPU/5%" and "↑/↓ rates" from the
+// Renders the columns "CPU/12%", "RAM/61%", "GPU/5%", "GEN/65t/s" and "↑/↓ rates" from the
 // fields of statusBarTexts in Go. Normally it is a template image, so macOS tints
 // it for light mode, dark mode and the highlighted state. When a value has a tone
 // (high load), the image is drawn in color instead: dynamic label color for the
 // text and orange or red for that value, which also follow light and dark mode.
-// A missing gpu leaves the GPU column out.
+// A missing gpu or llm leaves that column out.
 static NSImage *renderStatus(NSDictionary *bar) {
 	NSString *gpu = bar[@"gpu"];
 	// Each column: top line, bottom line, the text whose width it reserves, and
@@ -62,6 +63,11 @@ static NSImage *renderStatus(NSDictionary *bar) {
 	[columns addObject:@[@"RAM", bar[@"memory"] ?: @"", @"00%", bar[@"memoryTone"] ?: @""]];
 	if (gpu.length > 0) {
 		[columns addObject:@[@"GPU", gpu, @"00%", bar[@"gpuTone"] ?: @""]];
+	}
+	NSString *llm = bar[@"llm"];
+	if (llm.length > 0) {
+		// Reserves "99t/s", so switching between PP, GEN and idle keeps the width.
+		[columns addObject:@[bar[@"llmLabel"] ?: @"LLM", llm, @"99t/s", bar[@"llmTone"] ?: @""]];
 	}
 	[columns addObject:@[[@"↑" stringByAppendingString:bar[@"sent"] ?: @""],
 		[@"↓" stringByAppendingString:bar[@"received"] ?: @""], @"↑999M", @""]];
@@ -111,8 +117,10 @@ static void showStatus(NSDictionary *bar) {
 	statusItem.button.image = renderStatus(bar);
 	NSString *gpu = bar[@"gpu"];
 	NSString *gpuLabel = gpu.length > 0 ? [NSString stringWithFormat:@", GPU %@", spokenValue(gpu, bar[@"gpuTone"])] : @"";
-	[statusItem.button setAccessibilityLabel:[NSString stringWithFormat:@"CPU %@, RAM %@%@, upload %@, download %@",
-		spokenValue(bar[@"cpu"], bar[@"cpuTone"]), spokenValue(bar[@"memory"], bar[@"memoryTone"]), gpuLabel,
+	NSString *llm = bar[@"llm"];
+	NSString *llmLabel = llm.length > 0 ? [NSString stringWithFormat:@", %@ %@", bar[@"llmLabel"] ?: @"LLM", llm] : @"";
+	[statusItem.button setAccessibilityLabel:[NSString stringWithFormat:@"CPU %@, RAM %@%@%@, upload %@, download %@",
+		spokenValue(bar[@"cpu"], bar[@"cpuTone"]), spokenValue(bar[@"memory"], bar[@"memoryTone"]), gpuLabel, llmLabel,
 		bar[@"sent"] ?: @"", bar[@"received"] ?: @""]];
 }
 
@@ -179,8 +187,11 @@ static NSColor *seriesColor(NSUInteger index) {
 	return palette[index % palette.count];
 }
 
-// Footer part tones from footerPart in Go: "" (grey), "yellow", "orange", "red".
+// Footer part tones from footerPart in Go: "" (grey), "green", "yellow", "orange", "red".
 static NSColor *toneColor(NSString *tone) {
+	if ([tone isEqualToString:@"green"]) {
+		return NSColor.systemGreenColor;
+	}
 	if ([tone isEqualToString:@"red"]) {
 		return NSColor.systemRedColor;
 	}
@@ -470,6 +481,97 @@ static NSArray *arrayOrEmpty(id value) {
 
 @end
 
+// The LLM window: a small floating panel that shows the LLM block of the menu,
+// so a running prompt can be watched without keeping the menu open. It floats
+// above other windows, never takes focus and is on every Space.
+static NSString *const llmWindowDefaultsKey = @"llmWindowVisible";
+static const CGFloat llmPanelPadding = 6;
+static NSPanel *llmPanel;
+static GraphView *llmPanelView;
+static NSMenuItem *llmWindowItem;
+
+// Shown in the panel while no LLM server answers.
+static NSDictionary *llmPanelGraph(NSDictionary *graph) {
+	BOOL empty = arrayOrEmpty(graph[@"series"]).count == 0 && arrayOrEmpty(graph[@"footer"]).count == 0;
+	return empty ? @{@"title": @"LLM", @"header": @[@{@"text": @"No server running"}]} : graph;
+}
+
+// Grows and shrinks with the number of lines, keeping the top edge in place.
+static void layoutLLMPanel(void) {
+	NSSize size = llmPanelView.graphSize;
+	llmPanelView.frame = NSMakeRect(0, llmPanelPadding, size.width, size.height);
+	NSRect frame = [llmPanel frameRectForContentRect:NSMakeRect(0, 0, size.width, size.height + 2 * llmPanelPadding)];
+	NSRect old = llmPanel.frame;
+	frame.origin = NSMakePoint(NSMinX(old), NSMaxY(old) - frame.size.height);
+	if (!NSEqualSizes(frame.size, old.size)) {
+		[llmPanel setFrame:frame display:YES];
+	}
+}
+
+@interface LLMWindowController : NSObject <NSWindowDelegate>
+- (void)toggle:(id)sender;
+- (void)setShown:(BOOL)shown;
+@end
+
+@implementation LLMWindowController
+
+- (void)createPanel {
+	llmPanel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 2 * graphInset + menuValueTab, 100)
+		styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow
+			| NSWindowStyleMaskNonactivatingPanel
+		backing:NSBackingStoreBuffered defer:NO];
+	llmPanel.title = @"LLM";
+	llmPanel.floatingPanel = YES;
+	llmPanel.level = NSFloatingWindowLevel;
+	// mac-status is never the active app, so the panel must not hide with it.
+	llmPanel.hidesOnDeactivate = NO;
+	llmPanel.becomesKeyOnlyIfNeeded = YES;
+	llmPanel.releasedWhenClosed = NO;
+	llmPanel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
+	llmPanel.delegate = self;
+	// The menu's material, so the block looks the same in both places.
+	NSVisualEffectView *background = [[NSVisualEffectView alloc] init];
+	background.material = NSVisualEffectMaterialMenu;
+	background.state = NSVisualEffectStateActive;
+	llmPanel.contentView = background;
+	llmPanelView = [[GraphView alloc] initWithFrame:NSZeroRect];
+	[background addSubview:llmPanelView];
+	llmPanelView.graph = llmPanelGraph(graphViews[llmGraphIndex].graph);
+	layoutLLMPanel();
+	// Remembers where it was dragged; the first time it sits at the top right.
+	if (![llmPanel setFrameUsingName:@"LLMWindow"]) {
+		NSRect screen = NSScreen.mainScreen.visibleFrame;
+		[llmPanel setFrameTopLeftPoint:NSMakePoint(NSMaxX(screen) - llmPanel.frame.size.width - 12, NSMaxY(screen) - 12)];
+	}
+	llmPanel.frameAutosaveName = @"LLMWindow";
+}
+
+- (void)setShown:(BOOL)shown {
+	if (shown) {
+		if (llmPanel == nil) {
+			[self createPanel];
+		}
+		[llmPanel orderFrontRegardless];
+	} else {
+		[llmPanel orderOut:nil];
+	}
+	llmWindowItem.state = shown ? NSControlStateValueOn : NSControlStateValueOff;
+	[NSUserDefaults.standardUserDefaults setBool:shown forKey:llmWindowDefaultsKey];
+}
+
+- (void)toggle:(id)sender {
+	[self setShown:!llmPanel.visible];
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+	llmWindowItem.state = NSControlStateValueOff;
+	[NSUserDefaults.standardUserDefaults setBool:NO forKey:llmWindowDefaultsKey];
+}
+
+@end
+
+static LLMWindowController *llmWindowController;
+
 // Blocks forever; must run on the main thread because AppKit requires it.
 static void runStatusBar(void) {
 	@autoreleasepool {
@@ -494,6 +596,12 @@ static void runStatusBar(void) {
 			[menu addItem:item];
 		}
 		[menu addItem:[NSMenuItem separatorItem]];
+		llmWindowController = [[LLMWindowController alloc] init];
+		llmWindowItem = [menu addItemWithTitle:@"LLM Window" action:@selector(toggle:) keyEquivalent:@"l"];
+		llmWindowItem.target = llmWindowController;
+		if ([NSUserDefaults.standardUserDefaults boolForKey:llmWindowDefaultsKey]) {
+			[llmWindowController setShown:YES];
+		}
 		NSMenuItem *quit = [menu addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
 		quit.target = NSApp;
 		statusItem.menu = menu;
@@ -553,6 +661,12 @@ static void setGraph(int index, const char *json) {
 		NSString *title = graph[@"title"];
 		NSString *text = [parts componentsJoinedByString:@", "];
 		view.accessibilityLabel = title.length > 0 ? [NSString stringWithFormat:@"%@: %@", title, text] : text;
+		if (index == llmGraphIndex && llmPanelView != nil) {
+			llmPanelView.graph = llmPanelGraph(graph);
+			llmPanelView.accessibilityLabel = view.accessibilityLabel;
+			llmPanelView.needsDisplay = YES;
+			layoutLLMPanel();
+		}
 	});
 }
 */
@@ -596,10 +710,11 @@ func setStatus(bar statusBarTexts, menuLines []string) {
 // Graph slots in the menu, top to bottom; graphCount in C must match.
 const (
 	usageGraphIndex   = 0
-	networkGraphIndex = 1
-	diskGraphIndex    = 2
-	batteryGraphIndex = 3
-	systemGraphIndex  = 4
+	llmGraphIndex     = 1 // also shown in the LLM window; llmGraphIndex in C must match
+	networkGraphIndex = 2
+	diskGraphIndex    = 3
+	batteryGraphIndex = 4
+	systemGraphIndex  = 5
 )
 
 // graphErrors keeps a failing graph from writing the same error every 2 seconds.

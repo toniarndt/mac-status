@@ -13,6 +13,9 @@
 - Two-minute graphs of usage, network and disk
 - The battery's state and health
 - Your Mac's chip, macOS version and uptime
+- Local LLMs ([oMLX](https://github.com/jundot/omlx), [Ollama](https://ollama.com)): loaded models, prompt processing with progress, generation speed, cache efficiency and token totals, plus a small floating window to watch them live (menu → LLM Window)
+
+oMLX is found through its `settings.json` (port and API key; the key is only sent to `127.0.0.1`). Ollama is read at `OLLAMA_HOST` or `127.0.0.1:11434`; its API has no live speed data, so it only lists the loaded models.
 
 Tip: click a label in a graph, like `RAM 64%`, to hide that line.
 

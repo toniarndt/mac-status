@@ -21,6 +21,9 @@ type statusBarTexts struct {
 	MemoryTone string `json:"memoryTone,omitempty"`
 	GPU        string `json:"gpu,omitempty"` // empty hides the GPU column
 	GPUTone    string `json:"gpuTone,omitempty"`
+	LLMLabel   string `json:"llmLabel,omitempty"` // "PP", "GEN" or "LLM"
+	LLM        string `json:"llm,omitempty"`      // empty hides the LLM column
+	LLMTone    string `json:"llmTone,omitempty"`
 	Sent       string `json:"sent"`
 	Received   string `json:"received"`
 }

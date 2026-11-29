@@ -1,0 +1,220 @@
+// Package llm reads what local LLM servers (oMLX, Ollama) are doing: which
+// models are loaded, which requests are prefilling or generating and how fast.
+// Monitor polls every known server and skips the ones that are not running.
+package llm
+
+import (
+	"context"
+	"errors"
+	"net"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/toniarndt/mac-status/internal/errlog"
+)
+
+// requestTimeout keeps a hanging server from delaying the menu bar update.
+const requestTimeout = 800 * time.Millisecond
+
+// retryInterval is how often a server that did not answer is probed again.
+const retryInterval = 10 * time.Second
+
+// Prefill is one request whose prompt is being processed.
+type Prefill struct {
+	Processed int     // prompt tokens done so far, cached ones included
+	Total     int     // prompt tokens of the request
+	Cached    int     // prompt tokens taken from the cache
+	Speed     float64 // tokens per second
+	ETA       float64 // seconds left; 0 when unknown
+}
+
+// Progress is the processed share, 0–1.
+func (p Prefill) Progress() float64 {
+	if p.Total <= 0 {
+		return 0
+	}
+	return min(float64(p.Processed)/float64(p.Total), 1)
+}
+
+// Generation is one request that is producing output tokens.
+type Generation struct {
+	Tokens       int     // output tokens so far
+	Speed        float64 // tokens per second
+	PromptTokens int
+}
+
+// Model is one loaded (or loading) model.
+type Model struct {
+	Name        string
+	Size        uint64 // bytes in memory
+	Loading     bool
+	Waiting     int // queued requests
+	Prefills    []Prefill
+	Generations []Generation
+	Idle        time.Duration // time since the last request; 0 when busy or unknown
+	ExpiresIn   time.Duration // time until the server unloads it; 0 when unknown
+}
+
+// Busy reports whether the model is working on a request.
+func (m Model) Busy() bool {
+	return len(m.Prefills) > 0 || len(m.Generations) > 0
+}
+
+// Server is the state of one LLM server.
+type Server struct {
+	Name        string // "oMLX 0.8.4", "Ollama"
+	Models      []Model
+	MemoryUsed  uint64 // bytes taken by models
+	MemoryLimit uint64 // 0 when unlimited or unknown
+	// Session totals; HasTotals is false for servers that do not report them.
+	HasTotals          bool
+	PromptTokens       uint64
+	CompletionTokens   uint64
+	CachedTokens       uint64
+	CacheEfficiency    float64 // percent of prompt tokens served from the cache
+	AvgPrefillSpeed    float64 // tokens per second
+	AvgGenerationSpeed float64 // tokens per second
+}
+
+// Status is the state of all running servers; empty when none answers.
+type Status struct {
+	Servers []Server
+}
+
+// Models lists the models of all servers.
+func (s Status) Models() []Model {
+	var models []Model
+	for _, server := range s.Servers {
+		models = append(models, server.Models...)
+	}
+	return models
+}
+
+// GenerationSpeed sums the output speed of all generating requests.
+func (s Status) GenerationSpeed() float64 {
+	total := 0.0
+	for _, model := range s.Models() {
+		for _, generation := range model.Generations {
+			total += generation.Speed
+		}
+	}
+	return total
+}
+
+// PrefillSpeed sums the prompt processing speed of all prefilling requests.
+func (s Status) PrefillSpeed() float64 {
+	total := 0.0
+	for _, model := range s.Models() {
+		for _, prefill := range model.Prefills {
+			total += prefill.Speed
+		}
+	}
+	return total
+}
+
+// PrefillProgress is the combined progress (0–1) of all prefilling requests;
+// ok is false when nothing is prefilling.
+func (s Status) PrefillProgress() (progress float64, ok bool) {
+	processed, total := 0, 0
+	for _, model := range s.Models() {
+		for _, prefill := range model.Prefills {
+			processed += prefill.Processed
+			total += prefill.Total
+		}
+	}
+	if total == 0 {
+		return 0, false
+	}
+	return min(float64(processed)/float64(total), 1), true
+}
+
+// Generating reports whether any request is producing output.
+func (s Status) Generating() bool {
+	for _, model := range s.Models() {
+		if len(model.Generations) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// Loading reports whether any model is being loaded.
+func (s Status) Loading() bool {
+	for _, model := range s.Models() {
+		if model.Loading {
+			return true
+		}
+	}
+	return false
+}
+
+// provider reads one kind of server.
+type provider interface {
+	read(ctx context.Context) (Server, error)
+}
+
+type probe struct {
+	provider provider
+	nextTry  time.Time
+	errors   errlog.Logger
+}
+
+// Monitor polls all known servers. The zero value is not usable; call NewMonitor.
+type Monitor struct {
+	probes []*probe
+}
+
+// NewMonitor watches oMLX and Ollama at their configured addresses.
+func NewMonitor() *Monitor {
+	return &Monitor{probes: []*probe{
+		{provider: newOMLX()},
+		{provider: newOllama()},
+	}}
+}
+
+// Read asks all servers at once. A server that is not running is left out and
+// only probed again after retryInterval, so an idle Mac does not poll it.
+func (m *Monitor) Read() Status {
+	now := time.Now()
+	servers := make([]*Server, len(m.probes))
+	var wait sync.WaitGroup
+	for i, p := range m.probes {
+		if now.Before(p.nextTry) {
+			continue
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+			defer cancel()
+			server, err := p.provider.read(ctx)
+			if err != nil {
+				p.nextTry = now.Add(retryInterval)
+				// A server that is not running is normal, not an error worth logging.
+				if !notRunning(err) {
+					p.errors.Report(err)
+				}
+				return
+			}
+			p.errors.Report(nil)
+			servers[i] = &server
+		}()
+	}
+	wait.Wait()
+	var status Status
+	for _, server := range servers {
+		if server != nil {
+			status.Servers = append(status.Servers, *server)
+		}
+	}
+	return status
+}
+
+func notRunning(err error) bool {
+	var dnsError *net.DNSError
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, errNotInstalled) || errors.As(err, &dnsError)
+}
+
+// errNotInstalled marks a server whose configuration is missing.
+var errNotInstalled = errors.New("not installed")

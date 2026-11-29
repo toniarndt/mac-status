@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/toniarndt/mac-status/internal/errlog"
+	"github.com/toniarndt/mac-status/internal/llm"
 	"github.com/toniarndt/mac-status/internal/stats"
 )
 
@@ -20,15 +21,23 @@ func Run() {
 
 func updateLoop() {
 	var sampler stats.Sampler
+	llmMonitor := llm.NewMonitor()
 	// A failure that repeats every 2 seconds is logged once, not on every update.
 	var sampleErrors errlog.Logger
 	cpu, memory, gpu := newHistory(), newHistory(), newHistory()
 	received, sent, read, written := newHistory(), newHistory(), newHistory(), newHistory()
+	generation, prefill := newHistory(), newHistory()
 	// The first sample only sets the baseline for the CPU, network and disk deltas.
 	_, err := sampler.Sample()
 	sampleErrors.Report(err)
 	ticker := time.NewTicker(updateInterval)
 	for range ticker.C {
+		// LLM servers are separate processes, so their state is shown even when
+		// the Mac's own stats fail.
+		llmStatus := llmMonitor.Read()
+		generation.push(llmStatus.GenerationSpeed())
+		prefill.push(llmStatus.PrefillSpeed())
+		setGraph(llmGraphIndex, newLLMGraph(generation, prefill, llmStatus))
 		current, err := sampler.Sample()
 		sampleErrors.Report(err)
 		if err != nil {
@@ -42,7 +51,9 @@ func updateLoop() {
 		sent.push(current.SendRate)
 		read.push(current.ReadRate)
 		written.push(current.WriteRate)
-		setStatus(barTexts(current), nil)
+		texts := barTexts(current)
+		texts.LLMLabel, texts.LLM, texts.LLMTone = llmBarTexts(llmStatus)
+		setStatus(texts, nil)
 		setGraph(usageGraphIndex, newUsageGraph(cpu, memory, gpu, current))
 		setGraph(networkGraphIndex, newNetworkGraph(received, sent))
 		setGraph(diskGraphIndex, newDiskGraph(read, written, current.Disk))
