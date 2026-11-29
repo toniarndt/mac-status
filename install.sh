@@ -9,6 +9,8 @@
 set -eu
 
 repository=toniarndt/mac-status
+# The branch whose bin/ is downloaded; set back to main before merging.
+branch=feat/llm-activity
 binary_name=mac-status-darwin-arm64
 local_dir="${1:-}"
 label=com.github.toniarndt.mac-status
@@ -45,7 +47,7 @@ fetch() {
 	if [ -n "$local_dir" ]; then
 		cp "$local_dir/$1" "$2"
 	else
-		curl -fsSL "https://raw.githubusercontent.com/$repository/main/bin/$1" -o "$2"
+		curl -fsSL "https://raw.githubusercontent.com/$repository/$branch/bin/$1" -o "$2"
 	fi
 }
 

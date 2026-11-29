@@ -16,8 +16,8 @@ static NSInteger infoItemCount = 0;
 
 @class GraphView;
 
-// Graph menu items: usage, network, disk, battery, system line (see the graph indexes in Go).
-#define graphCount 5
+// Graph menu items: usage, LLM, network, disk, battery, system line (see the graph indexes in Go).
+#define graphCount 6
 static GraphView *graphViews[graphCount];
 // Roughly the left inset of menu item text, so graphs line up with the info lines.
 static const CGFloat graphInset = 16;
@@ -33,26 +33,47 @@ static NSDictionary *barAttributes(NSColor *color) {
 	return @{NSFontAttributeName: font, NSForegroundColorAttributeName: color};
 }
 
+// High load is shown as bold black text on an orange or red badge: colored
+// text alone is hard to read at 9 pt on the menu bar. The badge reaches this
+// far into the column gap, and the image starts this far in for the first column.
+static const CGFloat badgePadding = 2;
+
+static NSDictionary *badgeAttributes(void) {
+	NSFont *font = [NSFont monospacedDigitSystemFontOfSize:9 weight:NSFontWeightBold];
+	return @{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.blackColor};
+}
+
+static BOOL isHighLoad(NSString *tone) {
+	return [tone isEqualToString:@"orange"] || [tone isEqualToString:@"red"];
+}
+
 // Width of text, at least that of reserved, so the item does not resize on every update.
 static CGFloat fittedWidth(NSString *text, NSString *reserved, NSDictionary *attributes) {
 	return ceil(MAX([text sizeWithAttributes:attributes].width, [reserved sizeWithAttributes:attributes].width));
 }
 
-// Draws two lines on top of each other, centered vertically.
+// Draws two lines on top of each other, centered vertically; a badge color
+// draws a rounded badge behind the bottom line.
 static void drawStacked(NSString *top, NSString *bottom, CGFloat x, CGFloat height,
-		NSDictionary *topAttributes, NSDictionary *bottomAttributes) {
+		NSDictionary *topAttributes, NSDictionary *bottomAttributes, NSColor *badge) {
 	CGFloat lineHeight = [@"0" sizeWithAttributes:topAttributes].height;
 	CGFloat bottomY = (height - 2 * lineHeight) / 2;
+	if (badge != nil) {
+		NSRect badgeRect = NSMakeRect(x - badgePadding, bottomY, [bottom sizeWithAttributes:bottomAttributes].width + 2 * badgePadding, lineHeight);
+		[badge setFill];
+		[[NSBezierPath bezierPathWithRoundedRect:badgeRect xRadius:3 yRadius:3] fill];
+	}
 	[bottom drawAtPoint:NSMakePoint(x, bottomY) withAttributes:bottomAttributes];
 	[top drawAtPoint:NSMakePoint(x, bottomY + lineHeight) withAttributes:topAttributes];
 }
 
-// Renders the columns "CPU/12%", "RAM/61%", "GPU/5%" and "↑/↓ rates" from the
+// Renders the columns "CPU/12%", "RAM/61%", "GPU/5%", "GEN/65t/s" and "↑/↓ rates" from the
 // fields of statusBarTexts in Go. Normally it is a template image, so macOS tints
-// it for light mode, dark mode and the highlighted state. When a value has a tone
-// (high load), the image is drawn in color instead: dynamic label color for the
-// text and orange or red for that value, which also follow light and dark mode.
-// A missing gpu leaves the GPU column out.
+// it for light mode, dark mode and the highlighted state. When a value has a tone,
+// the image is drawn in color instead: dynamic label color for the text, an
+// orange or red badge for high load, green text for LLM activity and yellow
+// text for a model that is loading.
+// A missing gpu or llm leaves that column out.
 static NSImage *renderStatus(NSDictionary *bar) {
 	NSString *gpu = bar[@"gpu"];
 	// Each column: top line, bottom line, the text whose width it reserves, and
@@ -62,6 +83,11 @@ static NSImage *renderStatus(NSDictionary *bar) {
 	[columns addObject:@[@"RAM", bar[@"memory"] ?: @"", @"00%", bar[@"memoryTone"] ?: @""]];
 	if (gpu.length > 0) {
 		[columns addObject:@[@"GPU", gpu, @"00%", bar[@"gpuTone"] ?: @""]];
+	}
+	NSString *llm = bar[@"llm"];
+	if (llm.length > 0) {
+		// Reserves "999t/s", so switching between PP, GEN and idle keeps the width.
+		[columns addObject:@[bar[@"llmLabel"] ?: @"LLM", llm, @"999t/s", bar[@"llmTone"] ?: @""]];
 	}
 	[columns addObject:@[[@"↑" stringByAppendingString:bar[@"sent"] ?: @""],
 		[@"↓" stringByAppendingString:bar[@"received"] ?: @""], @"↑999M", @""]];
@@ -74,20 +100,31 @@ static NSImage *renderStatus(NSDictionary *bar) {
 	NSDictionary *attributes = barAttributes(colored ? NSColor.labelColor : NSColor.blackColor);
 
 	NSMutableArray<NSNumber *> *widths = [NSMutableArray array];
-	CGFloat width = columnGap * (columns.count - 1);
+	CGFloat width = badgePadding + columnGap * (columns.count - 1);
 	for (NSArray<NSString *> *column in columns) {
-		CGFloat columnWidth = MAX(fittedWidth(column[0], column[2], attributes), fittedWidth(column[1], column[2], attributes));
+		CGFloat valueWidth = fittedWidth(column[1], column[2], attributes);
+		// A badge value is bold and so a little wider.
+		if (isHighLoad(column[3])) {
+			valueWidth = MAX(valueWidth, fittedWidth(column[1], column[2], badgeAttributes()));
+		}
+		CGFloat columnWidth = MAX(fittedWidth(column[0], column[2], attributes), valueWidth);
 		[widths addObject:@(columnWidth)];
 		width += columnWidth;
 	}
 	CGFloat height = NSStatusBar.systemStatusBar.thickness;
 
 	NSImage *image = [NSImage imageWithSize:NSMakeSize(width, height) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-		CGFloat x = 0;
+		CGFloat x = badgePadding;
 		for (NSUInteger i = 0; i < columns.count; i++) {
 			NSString *tone = columns[i][3];
-			NSDictionary *valueAttributes = tone.length > 0 ? barAttributes(toneColor(tone)) : attributes;
-			drawStacked(columns[i][0], columns[i][1], x, height, attributes, valueAttributes);
+			BOOL highLoad = isHighLoad(tone);
+			NSDictionary *valueAttributes = attributes;
+			if (highLoad) {
+				valueAttributes = badgeAttributes();
+			} else if (tone.length > 0) {
+				valueAttributes = barAttributes(toneColor(tone));
+			}
+			drawStacked(columns[i][0], columns[i][1], x, height, attributes, valueAttributes, highLoad ? toneColor(tone) : nil);
 			x += widths[i].doubleValue + columnGap;
 		}
 		return YES;
@@ -111,8 +148,10 @@ static void showStatus(NSDictionary *bar) {
 	statusItem.button.image = renderStatus(bar);
 	NSString *gpu = bar[@"gpu"];
 	NSString *gpuLabel = gpu.length > 0 ? [NSString stringWithFormat:@", GPU %@", spokenValue(gpu, bar[@"gpuTone"])] : @"";
-	[statusItem.button setAccessibilityLabel:[NSString stringWithFormat:@"CPU %@, RAM %@%@, upload %@, download %@",
-		spokenValue(bar[@"cpu"], bar[@"cpuTone"]), spokenValue(bar[@"memory"], bar[@"memoryTone"]), gpuLabel,
+	NSString *llm = bar[@"llm"];
+	NSString *llmLabel = llm.length > 0 ? [NSString stringWithFormat:@", %@ %@", bar[@"llmLabel"] ?: @"LLM", llm] : @"";
+	[statusItem.button setAccessibilityLabel:[NSString stringWithFormat:@"CPU %@, RAM %@%@%@, upload %@, download %@",
+		spokenValue(bar[@"cpu"], bar[@"cpuTone"]), spokenValue(bar[@"memory"], bar[@"memoryTone"]), gpuLabel, llmLabel,
 		bar[@"sent"] ?: @"", bar[@"received"] ?: @""]];
 }
 
@@ -179,8 +218,11 @@ static NSColor *seriesColor(NSUInteger index) {
 	return palette[index % palette.count];
 }
 
-// Footer part tones from footerPart in Go: "" (grey), "yellow", "orange", "red".
+// Footer part tones from footerPart in Go: "" (grey), "green", "yellow", "orange", "red".
 static NSColor *toneColor(NSString *tone) {
+	if ([tone isEqualToString:@"green"]) {
+		return NSColor.systemGreenColor;
+	}
 	if ([tone isEqualToString:@"red"]) {
 		return NSColor.systemRedColor;
 	}
@@ -416,15 +458,25 @@ static NSArray *arrayOrEmpty(id value) {
 	}
 
 	[self.graph[@"title"] drawAtPoint:NSMakePoint(graphInset, NSMaxY(plot) + 3) withAttributes:graphTitleAttributes()];
-	// Blocks without series show their header parts where the legend would be.
+	// Blocks without series show their header parts where the legend would be;
+	// blocks with series show them after the title, cut off before the legend.
 	NSArray<NSDictionary *> *header = arrayOrEmpty(self.graph[@"header"]);
-	if (series.count == 0 && header.count > 0) {
-		NSAttributedString *headerText = footerText(header, legendFont().pointSize);
-		NSSize headerSize = headerText.size;
-		[headerText drawAtPoint:NSMakePoint(graphInset + menuValueTab - headerSize.width,
-			NSMaxY(plot) + 3 + (self.titleHeight - headerSize.height) / 2)];
-	}
 	NSArray<NSValue *> *frames = self.legendFrames;
+	if (header.count > 0) {
+		NSMutableAttributedString *headerText = [footerText(header, legendFont().pointSize) mutableCopy];
+		NSSize headerSize = headerText.size;
+		CGFloat headerY = NSMaxY(plot) + 3 + (self.titleHeight - headerSize.height) / 2;
+		if (series.count == 0) {
+			[headerText drawAtPoint:NSMakePoint(graphInset + menuValueTab - headerSize.width, headerY)];
+		} else {
+			CGFloat headerX = graphInset + ceil([self.graph[@"title"] sizeWithAttributes:graphTitleAttributes()].width) + 6;
+			CGFloat headerWidth = MAX(NSMinX(frames.firstObject.rectValue) - 10 - headerX, 0);
+			NSMutableParagraphStyle *truncating = [[NSMutableParagraphStyle alloc] init];
+			truncating.lineBreakMode = NSLineBreakByTruncatingTail;
+			[headerText addAttribute:NSParagraphStyleAttributeName value:truncating range:NSMakeRange(0, headerText.length)];
+			[headerText drawInRect:NSMakeRect(headerX, headerY, headerWidth, headerSize.height)];
+		}
+	}
 	for (NSUInteger i = 0; i < series.count; i++) {
 		// Hidden series keep their label, greyed and struck through, so they can be shown again.
 		NSDictionary *attributes = [self isSeriesHidden:i]
@@ -596,10 +648,11 @@ func setStatus(bar statusBarTexts, menuLines []string) {
 // Graph slots in the menu, top to bottom; graphCount in C must match.
 const (
 	usageGraphIndex   = 0
-	networkGraphIndex = 1
-	diskGraphIndex    = 2
-	batteryGraphIndex = 3
-	systemGraphIndex  = 4
+	llmGraphIndex     = 1
+	networkGraphIndex = 2
+	diskGraphIndex    = 3
+	batteryGraphIndex = 4
+	systemGraphIndex  = 5
 )
 
 // graphErrors keeps a failing graph from writing the same error every 2 seconds.

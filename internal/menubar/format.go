@@ -12,8 +12,9 @@ const (
 	gigabyte = 1e9     // disk, counted like Finder
 )
 
-// statusBarTexts is the menu bar item, sent to AppKit as JSON. A tone ("orange"
-// or "red") colors its value when the load is high.
+// statusBarTexts is the menu bar item, sent to AppKit as JSON. A tone marks its
+// value: "orange" or "red" draws high load as a badge, "green" colors LLM
+// activity and "yellow" a model that is loading.
 type statusBarTexts struct {
 	CPU        string `json:"cpu"`
 	CPUTone    string `json:"cpuTone,omitempty"`
@@ -21,6 +22,9 @@ type statusBarTexts struct {
 	MemoryTone string `json:"memoryTone,omitempty"`
 	GPU        string `json:"gpu,omitempty"` // empty hides the GPU column
 	GPUTone    string `json:"gpuTone,omitempty"`
+	LLMLabel   string `json:"llmLabel,omitempty"` // "PP", "GEN" or "LLM"
+	LLM        string `json:"llm,omitempty"`      // empty hides the LLM column
+	LLMTone    string `json:"llmTone,omitempty"`
 	Sent       string `json:"sent"`
 	Received   string `json:"received"`
 }
@@ -87,6 +91,27 @@ func formatRate(bytesPerSecond float64) string {
 		return fmt.Sprintf("%.1f%s", value, units[unit])
 	}
 	return fmt.Sprintf("%.0f%s", value, units[unit])
+}
+
+// formatCount keeps counts to at most three digits: 412, 6.8K, 30K, 2.9M.
+func formatCount(value float64) string {
+	if value < 999.5 {
+		return fmt.Sprintf("%.0f", value)
+	}
+	return formatRate(value)
+}
+
+func formatGB(bytes uint64) string {
+	return fmt.Sprintf("%.1f GB", float64(bytes)/gibibyte)
+}
+
+// formatSeconds: "8s", "2m 5s".
+func formatSeconds(seconds float64) string {
+	total := int(seconds + 0.5)
+	if total < 60 {
+		return fmt.Sprintf("%ds", total)
+	}
+	return fmt.Sprintf("%dm %ds", total/60, total%60)
 }
 
 func formatAmount(part, total uint64, unit float64) string {

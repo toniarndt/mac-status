@@ -4,15 +4,16 @@
 <h1 align="center">mac-status</h1>
 <p align="center">A small menu bar helper that shows what your Mac is busy with.</p>
 <p align="center">
-  <img src="docs/menu-bar.png" alt="CPU, RAM, GPU and network in the menu bar" width="134">
+  <img src="docs/menu-bar.png" alt="CPU, RAM, GPU, LLM and network in the menu bar" width="165">
   <br>
-  <img src="docs/menu.png" alt="The mac-status menu with usage, network, disk and battery" width="261">
+  <img src="docs/menu.png" alt="The mac-status menu with usage, LLM, network, disk and battery" width="261">
 </p>
 
 - CPU, RAM, GPU and network at a glance in the menu bar
 - Two-minute graphs of usage, network and disk
 - The battery's state and health
 - Your Mac's chip, macOS version and uptime
+- Local LLMs ([oMLX](https://github.com/jundot/omlx), [Ollama](https://ollama.com)): loaded models, prompt processing with progress, generation speed, cache efficiency and token totals
 
 Tip: click a label in a graph, like `RAM 64%`, to hide that line.
 
