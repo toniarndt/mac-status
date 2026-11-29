@@ -14,6 +14,7 @@
 - The battery's state and health
 - Your Mac's chip, macOS version and uptime
 - Local LLMs ([oMLX](https://github.com/jundot/omlx), [Ollama](https://ollama.com)): loaded models, prompt processing with progress, generation speed, cache efficiency and token totals
+- [Claude Code](https://claude.com/claude-code) sessions with their tokens per second, read from its session logs in `~/.claude/projects`; a session is shown until it has been quiet for 10 minutes
 
 Tip: click a label in a graph, like `RAM 64%`, to hide that line.
 

@@ -57,6 +57,8 @@ type Model struct {
 	Generations []Generation
 	Idle        time.Duration // time since the last request; 0 when busy or unknown
 	ExpiresIn   time.Duration // time until the server unloads it; 0 when unknown
+	LastSpeed   float64       // tokens per second of the last answer while idle (Claude Code); 0 when unknown
+	Sessions    int           // Claude Code sessions shown as this model; 0 for other servers
 }
 
 // Busy reports whether the model is working on a request.
@@ -182,11 +184,13 @@ type Monitor struct {
 	probes []*probe
 }
 
-// NewMonitor watches oMLX and Ollama at their configured addresses.
+// NewMonitor watches oMLX and Ollama at their configured addresses, and the
+// session logs of Claude Code.
 func NewMonitor() *Monitor {
 	return &Monitor{probes: []*probe{
 		{provider: newOMLX()},
 		{provider: newOllama()},
+		{provider: newClaudeCode()},
 	}}
 }
 
@@ -231,7 +235,7 @@ func (m *Monitor) Read() Status {
 
 func notRunning(err error) bool {
 	var dnsError *net.DNSError
-	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, errNotInstalled) || errors.As(err, &dnsError)
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, errNotInstalled) || errors.Is(err, errNotRunning) || errors.As(err, &dnsError)
 }
 
 // errNotInstalled marks a server whose configuration is missing.

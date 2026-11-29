@@ -2,6 +2,7 @@ package menubar
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/toniarndt/mac-status/internal/llm"
@@ -110,7 +111,17 @@ func newLLMGraph(generation, prefill history, status llm.Status) menuGraph {
 // modelLines: "Qwen3.8-27B-oQ4e · 16.4 GB · idle 10m", then one line per
 // request: prefill with a progress bar, or generation with its speed.
 func modelLines(model llm.Model) []footerLine {
-	head := plainLine(shortName(model.Name), formatGB(model.Size))
+	head := plainLine(shortName(model.Name))
+	// A cloud model (Claude Code) takes no memory on this Mac.
+	if model.Size > 0 {
+		head.Parts = append(head.Parts, footerPart{Text: formatGB(model.Size)})
+	}
+	if model.LastSpeed > 0 && !model.Busy() {
+		head.Parts = append(head.Parts, footerPart{Text: formatCount(model.LastSpeed) + " t/s"})
+	}
+	if model.Sessions > 1 {
+		head.Parts = append(head.Parts, footerPart{Text: fmt.Sprintf("%d sessions", model.Sessions)})
+	}
 	switch {
 	case model.Loading:
 		head.Parts = append(head.Parts, footerPart{Text: "loading", Tone: "yellow"})
@@ -149,13 +160,13 @@ func modelLines(model llm.Model) []footerLine {
 	return lines
 }
 
-// prefillLine: "  PP 12K/30K · 6.8K t/s · 3s" with a progress bar and "41%".
-// Without a known prompt size (Ollama) it is "  PP 1.6K tok · 812 t/s", without bar.
+// prefillLine: "  PP · 12K/30K · 6.8K t/s · 3s" with a progress bar and "41%".
+// Without a known prompt size (Ollama) it is "  PP · 1.6K tok · 812 t/s", without bar.
 func prefillLine(prefill llm.Prefill) footerLine {
 	if prefill.Total == 0 {
-		return requestLine(fmt.Sprintf("  PP %s tok", formatCount(float64(prefill.Processed))), prefill.Speed)
+		return requestLine("  PP", formatCount(float64(prefill.Processed))+" tok", prefill.Speed)
 	}
-	line := requestLine(fmt.Sprintf("  PP %s/%s", formatCount(float64(prefill.Processed)), formatCount(float64(prefill.Total))), prefill.Speed)
+	line := requestLine("  PP", formatCount(float64(prefill.Processed))+"/"+formatCount(float64(prefill.Total)), prefill.Speed)
 	if prefill.ETA > 0 {
 		line.Parts = append(line.Parts, footerPart{Text: formatSeconds(prefill.ETA)})
 	}
@@ -165,20 +176,28 @@ func prefillLine(prefill llm.Prefill) footerLine {
 	return line
 }
 
-// generationLine: "  Gen 412 tok · 65 t/s".
+// generationLine: "  Gen · 412 tok · 65 t/s", or "  Gen · 65 t/s" while the
+// token count is unknown (Claude Code).
 func generationLine(generation llm.Generation) footerLine {
-	return requestLine(fmt.Sprintf("  Gen %s tok", formatCount(float64(generation.Tokens))), generation.Speed)
+	amount := ""
+	if generation.Tokens > 0 {
+		amount = formatCount(float64(generation.Tokens)) + " tok"
+	}
+	return requestLine("  Gen", amount, generation.Speed)
 }
 
-// requestLine is a green request line with its speed. A speed of 0 is never
-// true while a model works but means not measured yet (Ollama needs two
-// readings), so it is left out.
-func requestLine(text string, speed float64) footerLine {
-	line := plainLine(text)
+// requestLine is a request line: the label in green, then the amount (left out
+// when empty) and the speed. A speed of 0 is never true while a model works but
+// means not measured yet (Ollama and Claude Code need two readings), so it is
+// left out too.
+func requestLine(label, amount string, speed float64) footerLine {
+	line := footerLine{Parts: []footerPart{{Text: label, Tone: "green"}}}
+	if amount != "" {
+		line.Parts = append(line.Parts, footerPart{Text: amount})
+	}
 	if speed > 0 {
 		line.Parts = append(line.Parts, footerPart{Text: formatCount(speed) + " t/s"})
 	}
-	line.Parts[0].Tone = "green"
 	return line
 }
 
@@ -222,11 +241,17 @@ func totalsLines(server llm.Server) []footerLine {
 	}
 }
 
-// shortName cuts long model names with an ellipsis.
+// shortName cuts long model names with an ellipsis. In "project · model"
+// (Claude Code) the project is cut, so the model stays readable.
 func shortName(name string) string {
 	runes := []rune(name)
 	if len(runes) <= maxModelNameLength {
 		return name
+	}
+	if project, model, ok := strings.Cut(name, " · "); ok {
+		if keep := maxModelNameLength - len([]rune(model)) - len([]rune(" · ")) - 1; keep > 0 {
+			return string([]rune(project)[:keep]) + "… · " + model
+		}
 	}
 	return string(runes[:maxModelNameLength-1]) + "…"
 }
