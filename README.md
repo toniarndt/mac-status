@@ -4,7 +4,7 @@
 <h1 align="center">mac-status</h1>
 <p align="center">A small menu bar helper that shows what your Mac is busy with.</p>
 <p align="center">
-  <img src="docs/menu-bar.png" alt="CPU, RAM, GPU, LLM and network in the menu bar" width="165">
+  <img src="docs/menu-bar.png" alt="CPU, RAM, GPU, LLM and network in the menu bar" width="251">
   <br>
   <img src="docs/menu.png" alt="The mac-status menu with usage, LLM, network, disk and battery" width="261">
 </p>

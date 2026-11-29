@@ -12,11 +12,14 @@ const (
 	gigabyte = 1e9     // disk, counted like Finder
 )
 
-// llmColumn is one LLM column of the menu bar: a model's name over what it does.
+// llmColumn is an LLM column of the menu bar: a model's name over what it does.
 type llmColumn struct {
 	Label string `json:"label"` // "Qwen3.8-27B", or "LLM" when no model works
 	Value string `json:"value"` // "PP 41% 31K/77K", "GEN 2.5K 65t/s", "idle"…
 	Tone  string `json:"tone,omitempty"`
+	// Reserve lists the widest texts the column can show; it keeps the width of
+	// the widest, so it does not jump while the numbers change.
+	Reserve []string `json:"reserve"`
 }
 
 // statusBarTexts is the menu bar item, sent to AppKit as JSON. A tone marks its
@@ -29,7 +32,7 @@ type statusBarTexts struct {
 	MemoryTone string      `json:"memoryTone,omitempty"`
 	GPU        string      `json:"gpu,omitempty"` // empty hides the GPU column
 	GPUTone    string      `json:"gpuTone,omitempty"`
-	LLM        []llmColumn `json:"llm,omitempty"` // one per working model, or "LLM/idle"; none without a server
+	LLM        []llmColumn `json:"llm,omitempty"` // up to two working models, or "LLM/idle"; none without a server
 	Sent       string      `json:"sent"`
 	Received   string      `json:"received"`
 }

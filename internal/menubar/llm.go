@@ -24,20 +24,25 @@ const maxRequestLines = 4
 // the network column.
 const maxBarModelNameLength = 16
 
-// maxBarModels limits the LLM columns, so a busy server cannot push the rest
-// of the menu bar off the screen.
-const maxBarModels = 4
+// maxBarModels limits the LLM columns: macOS hides a menu bar item that does
+// not fit, so a busy server must not make it much wider.
+const maxBarModels = 2
 
-// llmBarColumns is one menu bar column per working or loading model: its name
-// on top and what it does below (see modelActivity), or "load" in yellow. They
-// are ordered by what matters most (see activityRank), and the last one says
-// "+2" when more models work than fit. With nothing in progress there is one
-// column: "LLM/–" without a loaded model, "LLM/on" when no server reports live
-// data (a loaded model may be busy) and "LLM/idle" otherwise. Without a running
-// server there is none.
+// rotateEvery is how long the LLM columns show the same models when more work
+// than fit.
+const rotateEvery = 4 * time.Second
+
+// llmBarColumns is one menu bar column per working or loading model, up to
+// maxBarModels: its name on top and what it does below (see modelActivity), or
+// "load" in yellow, ordered by what matters most (see activityRank). When more
+// models work, the columns page through all of them every rotateEvery, each
+// label with its place ("Qwen3.8-27B 3/4"). With nothing in progress there is
+// one column: "LLM/–" without a loaded model, "LLM/on" when no server reports
+// live data (a loaded model may be busy) and "LLM/idle" otherwise. Without a
+// running server there is none.
 // shortcut: with one server with and one without live data, "idle" only covers
 // the one with live data.
-func llmBarColumns(status llm.Status) []llmColumn {
+func llmBarColumns(status llm.Status, now time.Time) []llmColumn {
 	if len(status.Servers) == 0 {
 		return nil
 	}
@@ -50,29 +55,49 @@ func llmBarColumns(status llm.Status) []llmColumn {
 	if len(active) == 0 {
 		switch {
 		case len(status.Models()) == 0:
-			return []llmColumn{{Label: "LLM", Value: "–"}}
+			return []llmColumn{{Label: "LLM", Value: "–", Reserve: []string{"idle"}}}
 		case !status.Live():
-			return []llmColumn{{Label: "LLM", Value: "on"}}
+			return []llmColumn{{Label: "LLM", Value: "on", Reserve: []string{"idle"}}}
 		default:
-			return []llmColumn{{Label: "LLM", Value: "idle"}}
+			return []llmColumn{{Label: "LLM", Value: "idle", Reserve: []string{"idle"}}}
 		}
 	}
 	// Stable, so models of the same rank keep their place from one update to the next.
 	slices.SortStableFunc(active, func(a, b llm.Model) int { return activityRank(b) - activityRank(a) })
-	shown := active[:min(len(active), maxBarModels)]
-	columns := make([]llmColumn, len(shown))
-	for i, model := range shown {
-		columns[i].Label = barModelName(model.Name)
-		if model.Busy() {
-			columns[i].Value, columns[i].Tone = modelActivity(model)
-		} else {
-			columns[i].Value, columns[i].Tone = "load", "yellow"
-		}
+	columns := make([]llmColumn, len(active))
+	for i, model := range active {
+		columns[i] = modelColumn(model)
 	}
-	if hidden := len(active) - len(shown); hidden > 0 {
-		columns[len(columns)-1].Label += fmt.Sprintf(" +%d", hidden)
+	if len(columns) <= maxBarModels {
+		return columns
 	}
-	return columns
+	// Both columns keep the width of every model, so a new page does not move
+	// the rest of the menu bar.
+	var reserve []string
+	for i := range columns {
+		columns[i].Label += fmt.Sprintf(" %d/%d", i+1, len(columns))
+		reserve = append(reserve, columns[i].Label, columns[i].Value)
+		reserve = append(reserve, columns[i].Reserve...)
+	}
+	page := int(now.Unix() / int64(rotateEvery/time.Second))
+	shown := make([]llmColumn, maxBarModels)
+	for slot := range shown {
+		shown[slot] = columns[(page*maxBarModels+slot)%len(columns)]
+		shown[slot].Reserve = reserve
+	}
+	return shown
+}
+
+// modelColumn is the menu bar column of one working or loading model.
+func modelColumn(model llm.Model) llmColumn {
+	column := llmColumn{Label: barModelName(model.Name)}
+	if !model.Busy() {
+		column.Value, column.Tone, column.Reserve = "load", "yellow", []string{"load"}
+		return column
+	}
+	column.Value, column.Tone = modelActivity(model)
+	column.Reserve = []string{activityReserve(model)}
+	return column
 }
 
 // activityRank orders the LLM columns: a model reading a prompt first, as that
@@ -97,7 +122,7 @@ func activityRank(model llm.Model) int {
 // "PP 41% 31K/77K" while the model reads a prompt ("PP 1.6K" tokens done when
 // the size is unknown, as with Ollama), "GEN 2.5K 65t/s" with the tokens written
 // so far while it writes ("GEN 2.5K" before the first speed reading; Claude Code
-// knows no tokens yet: "GEN 108t/s", or "GEN …" without a speed), and
+// knows no tokens yet: "GEN 108t/s", or "GEN –" without a speed), and
 // "GEN 2.5K stalled" in yellow when the request has stopped producing tokens.
 func modelActivity(model llm.Model) (string, string) {
 	if len(model.Prefills) > 0 {
@@ -127,8 +152,18 @@ func modelActivity(model llm.Model) (string, string) {
 		// 0 means not measured yet (see requestLine).
 		return text, "green"
 	default:
-		return text + " …", "green"
+		return text + " –", "green"
 	}
+}
+
+// activityReserve is the widest value modelActivity can show for the model:
+// without a token count (Claude Code) "GEN 999t/s", otherwise "GEN 9.9K 999t/s".
+// A prompt's progress or a stall may still widen the column.
+func activityReserve(model llm.Model) string {
+	if len(model.Prefills) == 0 && shownGeneration(model.Generations).Tokens == 0 {
+		return "GEN 999t/s"
+	}
+	return "GEN 9.9K 999t/s"
 }
 
 // shownGeneration picks the request the menu bar follows: a working one before

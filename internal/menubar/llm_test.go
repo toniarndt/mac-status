@@ -35,6 +35,32 @@ func columnTexts(columns []llmColumn) []string {
 	return texts
 }
 
+// The column keeps the width of the widest value it can show, so it neither
+// jumps while the numbers change nor leaves a gap after a short value.
+func TestLLMBarColumnReserve(t *testing.T) {
+	server := func(model llm.Model) llm.Status {
+		return llm.Status{Servers: []llm.Server{{Name: "Ollama", Live: true, Models: []llm.Model{model}}}}
+	}
+	tests := []struct {
+		name   string
+		status llm.Status
+		want   []string
+	}{
+		{"writing with a token count", server(llm.Model{Name: "llama3.2:1b", Generations: []llm.Generation{{Tokens: 523, Speed: 174}}}), []string{"GEN 9.9K 999t/s"}},
+		{"reading a prompt", server(llm.Model{Name: "llama3.2:1b", Prefills: []llm.Prefill{{Processed: 1556}}}), []string{"GEN 9.9K 999t/s"}},
+		{"claude code session without a token count", server(llm.Model{Name: "cc-test · haiku-5-5", Generations: []llm.Generation{{Speed: 142}}}), []string{"GEN 999t/s"}},
+		{"loading", server(llm.Model{Name: "llama3.2:1b", Loading: true}), []string{"load"}},
+		{"idle", server(llm.Model{Name: "llama3.2:1b"}), []string{"idle"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := llmBarColumns(test.status, time.Unix(0, 0))[0].Reserve; !slices.Equal(got, test.want) {
+				t.Errorf("Reserve = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestLLMBarColumns(t *testing.T) {
 	server := func(models ...llm.Model) llm.Status {
 		return llm.Status{Servers: []llm.Server{{Name: "oMLX", Live: true, Models: models}}}
@@ -61,37 +87,76 @@ func TestLLMBarColumns(t *testing.T) {
 		{"speed not measured yet", server(writing("a", 10, 0)), []string{"a/GEN 10/green"}},
 		// Claude Code: the session's model names the column; no token count while it writes.
 		{"claude code session", server(writing("mac-status · opus-5-5", 0, 108)), []string{"opus-5-5/GEN 108t/s/green"}},
-		{"claude code session, nothing known yet", server(writing("cc-test", 0, 0)), []string{"cc-test/GEN …/green"}},
+		// "…" would look cut off; a dash says there is no value yet, like "LLM/–".
+		{"claude code session, nothing known yet", server(writing("cc-test", 0, 0)), []string{"cc-test/GEN –/green"}},
 		// Ollama does not know the prompt size while it reads it: show the tokens done.
 		{"prefill size unknown", server(llm.Model{Name: "llama3:8b", Prefills: []llm.Prefill{{Processed: 1556}}}), []string{"llama3:8b/PP 1.6K/green"}},
 		{"stalled", server(stalled), []string{"Qwen3.8-27B/GEN 2.5K stalled/yellow"}},
-		{"one column per active model, prompt first, stalled last", server(
-			llm.Model{Name: "bge-m3-mlx-fp16"},
-			stalled,
-			writing("gemma-4-31B-it-oQ4e", 1200, 30),
-			llm.Model{Name: "llama3:8b", Loading: true},
-			llm.Model{Name: "mlx-community/Llama-3.2-1B-4bit", Prefills: []llm.Prefill{{Processed: 31_000, Total: 77_000}}},
-		), []string{
-			"Llama-3.2-1B/PP 40% 31K/77K/green",
-			"gemma-4-31B/GEN 1.2K 30t/s/green",
-			"llama3:8b/load/yellow",
-			"Qwen3.8-27B/GEN 2.5K stalled/yellow",
-		}},
-		{"models of several servers", llm.Status{Servers: []llm.Server{
-			{Name: "oMLX", Live: true, Models: []llm.Model{writing("gemma-4-31B-it", 5, 30)}},
-			{Name: "Ollama", Live: true, Models: []llm.Model{writing("qwen3:30b-a3b", 7, 50)}},
-		}}, []string{"gemma-4-31B/GEN 5 30t/s/green", "qwen3:30b/GEN 7 50t/s/green"}},
-		{"more models than fit", server(
-			writing("m1", 1, 1), writing("m2", 2, 2), writing("m3", 3, 3), writing("m4", 4, 4), writing("m5", 5, 5), writing("m6", 6, 6),
-		), []string{"m1/GEN 1 1t/s/green", "m2/GEN 2 2t/s/green", "m3/GEN 3 3t/s/green", "m4 +2/GEN 4 4t/s/green"}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := columnTexts(llmBarColumns(test.status)); !slices.Equal(got, test.want) {
+			if got := columnTexts(llmBarColumns(test.status, time.Unix(0, 0))); !slices.Equal(got, test.want) {
 				t.Errorf("llmBarColumns() = %q, want %q", got, test.want)
 			}
 		})
 	}
+}
+
+// Two working models get a column each, most important first. With more, the
+// two columns page through all of them every rotateEvery, each label with its
+// place, and keep the width of all, so the menu bar item stays narrow enough
+// not to be hidden by macOS and does not jump.
+func TestLLMBarColumnsRotate(t *testing.T) {
+	writing := func(name string, tokens int, speed float64) llm.Model {
+		return llm.Model{Name: name, Generations: []llm.Generation{{Tokens: tokens, Speed: speed}}}
+	}
+	prefilling := llm.Model{Name: "mlx-community/Llama-3.2-1B-4bit", Prefills: []llm.Prefill{{Processed: 31_000, Total: 77_000}}}
+	stalled := llm.Model{Name: "Qwen3.8-27B-oQ4e-mtp", Generations: []llm.Generation{{Tokens: 2509, SinceLastToken: time.Minute}}}
+	turn := func(i int) time.Time { return time.Unix(0, 0).Add(time.Duration(i) * rotateEvery) }
+	tests := []struct {
+		name   string
+		models []llm.Model
+		want   [][]string // per turn
+	}{
+		{"two models stay", []llm.Model{writing("gemma-4-31B-it", 1200, 30), prefilling}, [][]string{
+			{"Llama-3.2-1B/PP 40% 31K/77K/green", "gemma-4-31B/GEN 1.2K 30t/s/green"},
+			{"Llama-3.2-1B/PP 40% 31K/77K/green", "gemma-4-31B/GEN 1.2K 30t/s/green"},
+		}},
+		{"three models take turns", []llm.Model{writing("gemma-4-31B-it", 1200, 30), stalled, prefilling}, [][]string{
+			{"Llama-3.2-1B 1/3/PP 40% 31K/77K/green", "gemma-4-31B 2/3/GEN 1.2K 30t/s/green"},
+			{"Qwen3.8-27B 3/3/GEN 2.5K stalled/yellow", "Llama-3.2-1B 1/3/PP 40% 31K/77K/green"},
+			{"gemma-4-31B 2/3/GEN 1.2K 30t/s/green", "Qwen3.8-27B 3/3/GEN 2.5K stalled/yellow"},
+			{"Llama-3.2-1B 1/3/PP 40% 31K/77K/green", "gemma-4-31B 2/3/GEN 1.2K 30t/s/green"},
+		}},
+		{"four models page by two", []llm.Model{writing("m1", 1, 1), writing("m2", 2, 2), writing("m3", 3, 3), {Name: "m4", Loading: true}}, [][]string{
+			{"m1 1/4/GEN 1 1t/s/green", "m2 2/4/GEN 2 2t/s/green"},
+			{"m3 3/4/GEN 3 3t/s/green", "m4 4/4/load/yellow"},
+			{"m1 1/4/GEN 1 1t/s/green", "m2 2/4/GEN 2 2t/s/green"},
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			status := llm.Status{Servers: []llm.Server{{Name: "oMLX", Live: true, Models: test.models}}}
+			for i, want := range test.want {
+				columns := llmBarColumns(status, turn(i))
+				if got := columnTexts(columns); !slices.Equal(got, want) {
+					t.Errorf("turn %d: %q, want %q", i, got, want)
+				}
+			}
+		})
+	}
+	t.Run("every turn keeps the width of all", func(t *testing.T) {
+		status := llm.Status{Servers: []llm.Server{{Name: "oMLX", Live: true, Models: []llm.Model{writing("gemma-4-31B-it", 1200, 30), stalled, prefilling}}}}
+		for i := range 3 {
+			for _, column := range llmBarColumns(status, turn(i)) {
+				for _, wide := range []string{"Llama-3.2-1B 1/3", "gemma-4-31B 2/3", "Qwen3.8-27B 3/3", "PP 40% 31K/77K", "GEN 9.9K 999t/s"} {
+					if !slices.Contains(column.Reserve, wide) {
+						t.Errorf("turn %d, %s: reserve %q lacks %q", i, column.Label, column.Reserve, wide)
+					}
+				}
+			}
+		}
+	})
 }
 
 func TestNewLLMGraph(t *testing.T) {

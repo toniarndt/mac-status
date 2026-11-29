@@ -49,6 +49,18 @@ static BOOL isHighLoad(NSString *tone) {
 	return [tone isEqualToString:@"orange"] || [tone isEqualToString:@"red"];
 }
 
+// The widest of texts in the menu bar font; "" for none.
+static NSString *widestText(NSArray<NSString *> *texts) {
+	NSDictionary *attributes = barAttributes(NSColor.labelColor);
+	NSString *widest = @"";
+	for (NSString *text in texts) {
+		if ([text sizeWithAttributes:attributes].width > [widest sizeWithAttributes:attributes].width) {
+			widest = text;
+		}
+	}
+	return widest;
+}
+
 // Width of text, at least that of reserved, so the item does not resize on every update.
 static CGFloat fittedWidth(NSString *text, NSString *reserved, NSDictionary *attributes) {
 	return ceil(MAX([text sizeWithAttributes:attributes].width, [reserved sizeWithAttributes:attributes].width));
@@ -86,13 +98,10 @@ static NSImage *renderStatus(NSDictionary *bar) {
 	if (gpu.length > 0) {
 		[columns addObject:@[@"GPU", gpu, @"00%", bar[@"gpuTone"] ?: @""]];
 	}
-	// One column per working model (llmColumn in Go). An idle "LLM" column
-	// reserves "idle"; a model's column reserves "GEN 9.9K 999t/s", so it keeps
-	// its width while the model writes; a prompt's progress or the name may widen it.
+	// One column per working model (llmColumn in Go), as wide as the widest text
+	// of its reserve, so it keeps its width while the numbers change.
 	for (NSDictionary *llm in arrayOrEmpty(bar[@"llm"])) {
-		NSString *label = llm[@"label"] ?: @"";
-		NSString *reserved = [label isEqualToString:@"LLM"] ? @"idle" : @"GEN 9.9K 999t/s";
-		[columns addObject:@[label, llm[@"value"] ?: @"", reserved, llm[@"tone"] ?: @""]];
+		[columns addObject:@[llm[@"label"] ?: @"", llm[@"value"] ?: @"", widestText(arrayOrEmpty(llm[@"reserve"])), llm[@"tone"] ?: @""]];
 	}
 	[columns addObject:@[[@"↑" stringByAppendingString:bar[@"sent"] ?: @""],
 		[@"↓" stringByAppendingString:bar[@"received"] ?: @""], @"↑999M", @""]];
