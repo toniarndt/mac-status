@@ -18,7 +18,6 @@ static NSInteger infoItemCount = 0;
 
 // Graph menu items: usage, LLM, network, disk, battery, system line (see the graph indexes in Go).
 #define graphCount 6
-#define llmGraphIndex 1
 static GraphView *graphViews[graphCount];
 // Roughly the left inset of menu item text, so graphs line up with the info lines.
 static const CGFloat graphInset = 16;
@@ -34,25 +33,46 @@ static NSDictionary *barAttributes(NSColor *color) {
 	return @{NSFontAttributeName: font, NSForegroundColorAttributeName: color};
 }
 
+// High load is shown as bold black text on an orange or red badge: colored
+// text alone is hard to read at 9 pt on the menu bar. The badge reaches this
+// far into the column gap, and the image starts this far in for the first column.
+static const CGFloat badgePadding = 2;
+
+static NSDictionary *badgeAttributes(void) {
+	NSFont *font = [NSFont monospacedDigitSystemFontOfSize:9 weight:NSFontWeightBold];
+	return @{NSFontAttributeName: font, NSForegroundColorAttributeName: NSColor.blackColor};
+}
+
+static BOOL isHighLoad(NSString *tone) {
+	return [tone isEqualToString:@"orange"] || [tone isEqualToString:@"red"];
+}
+
 // Width of text, at least that of reserved, so the item does not resize on every update.
 static CGFloat fittedWidth(NSString *text, NSString *reserved, NSDictionary *attributes) {
 	return ceil(MAX([text sizeWithAttributes:attributes].width, [reserved sizeWithAttributes:attributes].width));
 }
 
-// Draws two lines on top of each other, centered vertically.
+// Draws two lines on top of each other, centered vertically; a badge color
+// draws a rounded badge behind the bottom line.
 static void drawStacked(NSString *top, NSString *bottom, CGFloat x, CGFloat height,
-		NSDictionary *topAttributes, NSDictionary *bottomAttributes) {
+		NSDictionary *topAttributes, NSDictionary *bottomAttributes, NSColor *badge) {
 	CGFloat lineHeight = [@"0" sizeWithAttributes:topAttributes].height;
 	CGFloat bottomY = (height - 2 * lineHeight) / 2;
+	if (badge != nil) {
+		NSRect badgeRect = NSMakeRect(x - badgePadding, bottomY, [bottom sizeWithAttributes:bottomAttributes].width + 2 * badgePadding, lineHeight);
+		[badge setFill];
+		[[NSBezierPath bezierPathWithRoundedRect:badgeRect xRadius:3 yRadius:3] fill];
+	}
 	[bottom drawAtPoint:NSMakePoint(x, bottomY) withAttributes:bottomAttributes];
 	[top drawAtPoint:NSMakePoint(x, bottomY + lineHeight) withAttributes:topAttributes];
 }
 
 // Renders the columns "CPU/12%", "RAM/61%", "GPU/5%", "GEN/65t/s" and "↑/↓ rates" from the
 // fields of statusBarTexts in Go. Normally it is a template image, so macOS tints
-// it for light mode, dark mode and the highlighted state. When a value has a tone
-// (high load), the image is drawn in color instead: dynamic label color for the
-// text and orange or red for that value, which also follow light and dark mode.
+// it for light mode, dark mode and the highlighted state. When a value has a tone,
+// the image is drawn in color instead: dynamic label color for the text, an
+// orange or red badge for high load, green text for LLM activity and yellow
+// text for a model that is loading.
 // A missing gpu or llm leaves that column out.
 static NSImage *renderStatus(NSDictionary *bar) {
 	NSString *gpu = bar[@"gpu"];
@@ -66,8 +86,8 @@ static NSImage *renderStatus(NSDictionary *bar) {
 	}
 	NSString *llm = bar[@"llm"];
 	if (llm.length > 0) {
-		// Reserves "99t/s", so switching between PP, GEN and idle keeps the width.
-		[columns addObject:@[bar[@"llmLabel"] ?: @"LLM", llm, @"99t/s", bar[@"llmTone"] ?: @""]];
+		// Reserves "999t/s", so switching between PP, GEN and idle keeps the width.
+		[columns addObject:@[bar[@"llmLabel"] ?: @"LLM", llm, @"999t/s", bar[@"llmTone"] ?: @""]];
 	}
 	[columns addObject:@[[@"↑" stringByAppendingString:bar[@"sent"] ?: @""],
 		[@"↓" stringByAppendingString:bar[@"received"] ?: @""], @"↑999M", @""]];
@@ -80,20 +100,31 @@ static NSImage *renderStatus(NSDictionary *bar) {
 	NSDictionary *attributes = barAttributes(colored ? NSColor.labelColor : NSColor.blackColor);
 
 	NSMutableArray<NSNumber *> *widths = [NSMutableArray array];
-	CGFloat width = columnGap * (columns.count - 1);
+	CGFloat width = badgePadding + columnGap * (columns.count - 1);
 	for (NSArray<NSString *> *column in columns) {
-		CGFloat columnWidth = MAX(fittedWidth(column[0], column[2], attributes), fittedWidth(column[1], column[2], attributes));
+		CGFloat valueWidth = fittedWidth(column[1], column[2], attributes);
+		// A badge value is bold and so a little wider.
+		if (isHighLoad(column[3])) {
+			valueWidth = MAX(valueWidth, fittedWidth(column[1], column[2], badgeAttributes()));
+		}
+		CGFloat columnWidth = MAX(fittedWidth(column[0], column[2], attributes), valueWidth);
 		[widths addObject:@(columnWidth)];
 		width += columnWidth;
 	}
 	CGFloat height = NSStatusBar.systemStatusBar.thickness;
 
 	NSImage *image = [NSImage imageWithSize:NSMakeSize(width, height) flipped:NO drawingHandler:^BOOL(NSRect rect) {
-		CGFloat x = 0;
+		CGFloat x = badgePadding;
 		for (NSUInteger i = 0; i < columns.count; i++) {
 			NSString *tone = columns[i][3];
-			NSDictionary *valueAttributes = tone.length > 0 ? barAttributes(toneColor(tone)) : attributes;
-			drawStacked(columns[i][0], columns[i][1], x, height, attributes, valueAttributes);
+			BOOL highLoad = isHighLoad(tone);
+			NSDictionary *valueAttributes = attributes;
+			if (highLoad) {
+				valueAttributes = badgeAttributes();
+			} else if (tone.length > 0) {
+				valueAttributes = barAttributes(toneColor(tone));
+			}
+			drawStacked(columns[i][0], columns[i][1], x, height, attributes, valueAttributes, highLoad ? toneColor(tone) : nil);
 			x += widths[i].doubleValue + columnGap;
 		}
 		return YES;
@@ -427,15 +458,25 @@ static NSArray *arrayOrEmpty(id value) {
 	}
 
 	[self.graph[@"title"] drawAtPoint:NSMakePoint(graphInset, NSMaxY(plot) + 3) withAttributes:graphTitleAttributes()];
-	// Blocks without series show their header parts where the legend would be.
+	// Blocks without series show their header parts where the legend would be;
+	// blocks with series show them after the title, cut off before the legend.
 	NSArray<NSDictionary *> *header = arrayOrEmpty(self.graph[@"header"]);
-	if (series.count == 0 && header.count > 0) {
-		NSAttributedString *headerText = footerText(header, legendFont().pointSize);
-		NSSize headerSize = headerText.size;
-		[headerText drawAtPoint:NSMakePoint(graphInset + menuValueTab - headerSize.width,
-			NSMaxY(plot) + 3 + (self.titleHeight - headerSize.height) / 2)];
-	}
 	NSArray<NSValue *> *frames = self.legendFrames;
+	if (header.count > 0) {
+		NSMutableAttributedString *headerText = [footerText(header, legendFont().pointSize) mutableCopy];
+		NSSize headerSize = headerText.size;
+		CGFloat headerY = NSMaxY(plot) + 3 + (self.titleHeight - headerSize.height) / 2;
+		if (series.count == 0) {
+			[headerText drawAtPoint:NSMakePoint(graphInset + menuValueTab - headerSize.width, headerY)];
+		} else {
+			CGFloat headerX = graphInset + ceil([self.graph[@"title"] sizeWithAttributes:graphTitleAttributes()].width) + 6;
+			CGFloat headerWidth = MAX(NSMinX(frames.firstObject.rectValue) - 10 - headerX, 0);
+			NSMutableParagraphStyle *truncating = [[NSMutableParagraphStyle alloc] init];
+			truncating.lineBreakMode = NSLineBreakByTruncatingTail;
+			[headerText addAttribute:NSParagraphStyleAttributeName value:truncating range:NSMakeRange(0, headerText.length)];
+			[headerText drawInRect:NSMakeRect(headerX, headerY, headerWidth, headerSize.height)];
+		}
+	}
 	for (NSUInteger i = 0; i < series.count; i++) {
 		// Hidden series keep their label, greyed and struck through, so they can be shown again.
 		NSDictionary *attributes = [self isSeriesHidden:i]
@@ -481,97 +522,6 @@ static NSArray *arrayOrEmpty(id value) {
 
 @end
 
-// The LLM window: a small floating panel that shows the LLM block of the menu,
-// so a running prompt can be watched without keeping the menu open. It floats
-// above other windows, never takes focus and is on every Space.
-static NSString *const llmWindowDefaultsKey = @"llmWindowVisible";
-static const CGFloat llmPanelPadding = 6;
-static NSPanel *llmPanel;
-static GraphView *llmPanelView;
-static NSMenuItem *llmWindowItem;
-
-// Shown in the panel while no LLM server answers.
-static NSDictionary *llmPanelGraph(NSDictionary *graph) {
-	BOOL empty = arrayOrEmpty(graph[@"series"]).count == 0 && arrayOrEmpty(graph[@"footer"]).count == 0;
-	return empty ? @{@"title": @"LLM", @"header": @[@{@"text": @"No server running"}]} : graph;
-}
-
-// Grows and shrinks with the number of lines, keeping the top edge in place.
-static void layoutLLMPanel(void) {
-	NSSize size = llmPanelView.graphSize;
-	llmPanelView.frame = NSMakeRect(0, llmPanelPadding, size.width, size.height);
-	NSRect frame = [llmPanel frameRectForContentRect:NSMakeRect(0, 0, size.width, size.height + 2 * llmPanelPadding)];
-	NSRect old = llmPanel.frame;
-	frame.origin = NSMakePoint(NSMinX(old), NSMaxY(old) - frame.size.height);
-	if (!NSEqualSizes(frame.size, old.size)) {
-		[llmPanel setFrame:frame display:YES];
-	}
-}
-
-@interface LLMWindowController : NSObject <NSWindowDelegate>
-- (void)toggle:(id)sender;
-- (void)setShown:(BOOL)shown;
-@end
-
-@implementation LLMWindowController
-
-- (void)createPanel {
-	llmPanel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 2 * graphInset + menuValueTab, 100)
-		styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow
-			| NSWindowStyleMaskNonactivatingPanel
-		backing:NSBackingStoreBuffered defer:NO];
-	llmPanel.title = @"LLM";
-	llmPanel.floatingPanel = YES;
-	llmPanel.level = NSFloatingWindowLevel;
-	// mac-status is never the active app, so the panel must not hide with it.
-	llmPanel.hidesOnDeactivate = NO;
-	llmPanel.becomesKeyOnlyIfNeeded = YES;
-	llmPanel.releasedWhenClosed = NO;
-	llmPanel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
-	llmPanel.delegate = self;
-	// The menu's material, so the block looks the same in both places.
-	NSVisualEffectView *background = [[NSVisualEffectView alloc] init];
-	background.material = NSVisualEffectMaterialMenu;
-	background.state = NSVisualEffectStateActive;
-	llmPanel.contentView = background;
-	llmPanelView = [[GraphView alloc] initWithFrame:NSZeroRect];
-	[background addSubview:llmPanelView];
-	llmPanelView.graph = llmPanelGraph(graphViews[llmGraphIndex].graph);
-	layoutLLMPanel();
-	// Remembers where it was dragged; the first time it sits at the top right.
-	if (![llmPanel setFrameUsingName:@"LLMWindow"]) {
-		NSRect screen = NSScreen.mainScreen.visibleFrame;
-		[llmPanel setFrameTopLeftPoint:NSMakePoint(NSMaxX(screen) - llmPanel.frame.size.width - 12, NSMaxY(screen) - 12)];
-	}
-	llmPanel.frameAutosaveName = @"LLMWindow";
-}
-
-- (void)setShown:(BOOL)shown {
-	if (shown) {
-		if (llmPanel == nil) {
-			[self createPanel];
-		}
-		[llmPanel orderFrontRegardless];
-	} else {
-		[llmPanel orderOut:nil];
-	}
-	llmWindowItem.state = shown ? NSControlStateValueOn : NSControlStateValueOff;
-	[NSUserDefaults.standardUserDefaults setBool:shown forKey:llmWindowDefaultsKey];
-}
-
-- (void)toggle:(id)sender {
-	[self setShown:!llmPanel.visible];
-}
-
-- (void)windowWillClose:(NSNotification *)notification {
-	llmWindowItem.state = NSControlStateValueOff;
-	[NSUserDefaults.standardUserDefaults setBool:NO forKey:llmWindowDefaultsKey];
-}
-
-@end
-
-static LLMWindowController *llmWindowController;
-
 // Blocks forever; must run on the main thread because AppKit requires it.
 static void runStatusBar(void) {
 	@autoreleasepool {
@@ -596,12 +546,6 @@ static void runStatusBar(void) {
 			[menu addItem:item];
 		}
 		[menu addItem:[NSMenuItem separatorItem]];
-		llmWindowController = [[LLMWindowController alloc] init];
-		llmWindowItem = [menu addItemWithTitle:@"LLM Window" action:@selector(toggle:) keyEquivalent:@"l"];
-		llmWindowItem.target = llmWindowController;
-		if ([NSUserDefaults.standardUserDefaults boolForKey:llmWindowDefaultsKey]) {
-			[llmWindowController setShown:YES];
-		}
 		NSMenuItem *quit = [menu addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"];
 		quit.target = NSApp;
 		statusItem.menu = menu;
@@ -661,12 +605,6 @@ static void setGraph(int index, const char *json) {
 		NSString *title = graph[@"title"];
 		NSString *text = [parts componentsJoinedByString:@", "];
 		view.accessibilityLabel = title.length > 0 ? [NSString stringWithFormat:@"%@: %@", title, text] : text;
-		if (index == llmGraphIndex && llmPanelView != nil) {
-			llmPanelView.graph = llmPanelGraph(graph);
-			llmPanelView.accessibilityLabel = view.accessibilityLabel;
-			llmPanelView.needsDisplay = YES;
-			layoutLLMPanel();
-		}
 	});
 }
 */
@@ -710,7 +648,7 @@ func setStatus(bar statusBarTexts, menuLines []string) {
 // Graph slots in the menu, top to bottom; graphCount in C must match.
 const (
 	usageGraphIndex   = 0
-	llmGraphIndex     = 1 // also shown in the LLM window; llmGraphIndex in C must match
+	llmGraphIndex     = 1
 	networkGraphIndex = 2
 	diskGraphIndex    = 3
 	batteryGraphIndex = 4

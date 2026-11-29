@@ -3,6 +3,7 @@
 package menubar
 
 import (
+	"sync/atomic"
 	"time"
 
 	"github.com/toniarndt/mac-status/internal/errlog"
@@ -16,32 +17,25 @@ const updateInterval = 2 * time.Second
 // which this package locks in its init, so call Run from main.
 func Run() {
 	go updateLoop()
+	go llmUpdateLoop()
 	runStatusBar()
 }
 
 func updateLoop() {
 	var sampler stats.Sampler
-	llmMonitor := llm.NewMonitor()
 	// A failure that repeats every 2 seconds is logged once, not on every update.
 	var sampleErrors errlog.Logger
 	cpu, memory, gpu := newHistory(), newHistory(), newHistory()
 	received, sent, read, written := newHistory(), newHistory(), newHistory(), newHistory()
-	generation, prefill := newHistory(), newHistory()
 	// The first sample only sets the baseline for the CPU, network and disk deltas.
 	_, err := sampler.Sample()
 	sampleErrors.Report(err)
 	ticker := time.NewTicker(updateInterval)
 	for range ticker.C {
-		// LLM servers are separate processes, so their state is shown even when
-		// the Mac's own stats fail.
-		llmStatus := llmMonitor.Read()
-		generation.push(llmStatus.GenerationSpeed())
-		prefill.push(llmStatus.PrefillSpeed())
-		setGraph(llmGraphIndex, newLLMGraph(generation, prefill, llmStatus))
 		current, err := sampler.Sample()
 		sampleErrors.Report(err)
 		if err != nil {
-			setStatus(unknownStatus, []string{"Could not read stats (see log)"})
+			setStatus(withLLMColumn(unknownStatus), []string{"Could not read stats (see log)"})
 			continue
 		}
 		cpu.push(current.CPU)
@@ -51,13 +45,38 @@ func updateLoop() {
 		sent.push(current.SendRate)
 		read.push(current.ReadRate)
 		written.push(current.WriteRate)
-		texts := barTexts(current)
-		texts.LLMLabel, texts.LLM, texts.LLMTone = llmBarTexts(llmStatus)
-		setStatus(texts, nil)
+		setStatus(withLLMColumn(barTexts(current)), nil)
 		setGraph(usageGraphIndex, newUsageGraph(cpu, memory, gpu, current))
 		setGraph(networkGraphIndex, newNetworkGraph(received, sent))
 		setGraph(diskGraphIndex, newDiskGraph(read, written, current.Disk))
 		setGraph(batteryGraphIndex, newBatteryGraph(current.Battery, current.System))
 		setGraph(systemGraphIndex, newSystemGraph(current.System))
+	}
+}
+
+// latestLLMStatus hands the last LLM reading to updateLoop, which draws the
+// menu bar item with the LLM column in it.
+var latestLLMStatus atomic.Pointer[llm.Status]
+
+// withLLMColumn fills the LLM column of texts from the last LLM reading.
+func withLLMColumn(texts statusBarTexts) statusBarTexts {
+	if llmStatus := latestLLMStatus.Load(); llmStatus != nil {
+		texts.LLMLabel, texts.LLM, texts.LLMTone = llmBarTexts(*llmStatus)
+	}
+	return texts
+}
+
+// llmUpdateLoop polls the LLM servers apart from the Mac's own stats, so a slow
+// server does not delay them and a failing stats read does not stop the LLM block.
+func llmUpdateLoop() {
+	monitor := llm.NewMonitor()
+	generation, prefill := newHistory(), newHistory()
+	ticker := time.NewTicker(updateInterval)
+	for range ticker.C {
+		status := monitor.Read()
+		latestLLMStatus.Store(&status)
+		generation.push(status.GenerationSpeed())
+		prefill.push(status.PrefillSpeed())
+		setGraph(llmGraphIndex, newLLMGraph(generation, prefill, status))
 	}
 }

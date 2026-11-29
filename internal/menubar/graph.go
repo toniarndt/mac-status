@@ -29,7 +29,7 @@ type footerLine struct {
 
 type footerPart struct {
 	Text string `json:"text"`
-	Tone string `json:"tone,omitempty"` // "" (grey), "yellow", "orange" or "red"
+	Tone string `json:"tone,omitempty"` // "" (grey), "green", "yellow", "orange" or "red"
 }
 
 // plainLine is a footer line of grey parts.

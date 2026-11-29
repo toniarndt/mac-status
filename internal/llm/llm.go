@@ -4,9 +4,14 @@
 package llm
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"sync"
 	"syscall"
 	"time"
@@ -17,14 +22,13 @@ import (
 // requestTimeout keeps a hanging server from delaying the menu bar update.
 const requestTimeout = 800 * time.Millisecond
 
-// retryInterval is how often a server that did not answer is probed again.
+// retryInterval is how often a server that is not running is probed again.
 const retryInterval = 10 * time.Second
 
 // Prefill is one request whose prompt is being processed.
 type Prefill struct {
-	Processed int     // prompt tokens done so far, cached ones included
-	Total     int     // prompt tokens of the request
-	Cached    int     // prompt tokens taken from the cache
+	Processed int     // tokens done so far; in the plain prefill phase cached ones included
+	Total     int     // prompt tokens of the request; other phases count their own tokens; 0 when unknown (Ollama)
 	Speed     float64 // tokens per second
 	ETA       float64 // seconds left; 0 when unknown
 }
@@ -39,9 +43,8 @@ func (p Prefill) Progress() float64 {
 
 // Generation is one request that is producing output tokens.
 type Generation struct {
-	Tokens       int     // output tokens so far
-	Speed        float64 // tokens per second
-	PromptTokens int
+	Tokens int     // output tokens so far
+	Speed  float64 // tokens per second
 }
 
 // Model is one loaded (or loading) model.
@@ -64,6 +67,7 @@ func (m Model) Busy() bool {
 // Server is the state of one LLM server.
 type Server struct {
 	Name        string // "oMLX 0.8.4", "Ollama"
+	Live        bool   // reports live requests and speeds; Ollama only through its llama.cpp runners
 	Models      []Model
 	MemoryUsed  uint64 // bytes taken by models
 	MemoryLimit uint64 // 0 when unlimited or unknown
@@ -91,6 +95,16 @@ func (s Status) Models() []Model {
 	return models
 }
 
+// Live reports whether any server reports live requests and speeds.
+func (s Status) Live() bool {
+	for _, server := range s.Servers {
+		if server.Live {
+			return true
+		}
+	}
+	return false
+}
+
 // GenerationSpeed sums the output speed of all generating requests.
 func (s Status) GenerationSpeed() float64 {
 	total := 0.0
@@ -113,20 +127,23 @@ func (s Status) PrefillSpeed() float64 {
 	return total
 }
 
-// PrefillProgress is the combined progress (0–1) of all prefilling requests;
+// PrefillTokens sums the prompt tokens of all prefilling requests: done so far
+// and in total. total is 0 when any request does not know its prompt size;
 // ok is false when nothing is prefilling.
-func (s Status) PrefillProgress() (progress float64, ok bool) {
-	processed, total := 0, 0
+func (s Status) PrefillTokens() (processed, total int, ok bool) {
+	known := true
 	for _, model := range s.Models() {
 		for _, prefill := range model.Prefills {
+			ok = true
+			known = known && prefill.Total > 0
 			processed += prefill.Processed
 			total += prefill.Total
 		}
 	}
-	if total == 0 {
-		return 0, false
+	if !known {
+		total = 0
 	}
-	return min(float64(processed)/float64(total), 1), true
+	return processed, total, ok
 }
 
 // Generating reports whether any request is producing output.
@@ -189,12 +206,13 @@ func (m *Monitor) Read() Status {
 			ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 			defer cancel()
 			server, err := p.provider.read(ctx)
-			if err != nil {
+			// A server that is not running is normal, not an error worth logging.
+			if err != nil && notRunning(err) {
 				p.nextTry = now.Add(retryInterval)
-				// A server that is not running is normal, not an error worth logging.
-				if !notRunning(err) {
-					p.errors.Report(err)
-				}
+				return
+			}
+			p.errors.Report(err)
+			if err != nil {
 				return
 			}
 			p.errors.Report(nil)
@@ -218,3 +236,42 @@ func notRunning(err error) bool {
 
 // errNotInstalled marks a server whose configuration is missing.
 var errNotInstalled = errors.New("not installed")
+
+// getJSON fetches url and decodes the response into target; apiKey may be empty.
+func getJSON(ctx context.Context, client *http.Client, url, apiKey string, target any) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	if apiKey != "" {
+		request.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	return doJSON(client, request, target)
+}
+
+// postJSON sends body as JSON to url and decodes the response into target.
+func postJSON(ctx context.Context, client *http.Client, url string, body, target any) error {
+	data, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	return doJSON(client, request, target)
+}
+
+func doJSON(client *http.Client, request *http.Request, target any) error {
+	response, err := client.Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		// The body may echo request details; the status code is enough.
+		return fmt.Errorf("HTTP %d", response.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(target)
+}

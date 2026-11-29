@@ -3,8 +3,9 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -18,7 +19,7 @@ import (
 type omlx struct {
 	client *http.Client
 	// settingsPath returns the settings.json to read; replaced in tests.
-	settingsPath func() string
+	settingsPath func() (string, error)
 }
 
 func newOMLX() *omlx {
@@ -28,25 +29,26 @@ func newOMLX() *omlx {
 // omlxSettingsPath follows oMLX's own lookup: OMLX_BASE_PATH, then the app's
 // bootstrap file, then ~/.omlx. mac-status runs as a LaunchAgent, which does
 // not see shell variables, so the bootstrap file matters for the app.
-func omlxSettingsPath() string {
-	if base := os.Getenv("OMLX_BASE_PATH"); base != "" {
-		return filepath.Join(expandHome(base), "settings.json")
+func omlxSettingsPath() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("oMLX settings: %w", err)
 	}
-	home, _ := os.UserHomeDir()
-	if raw, err := os.ReadFile(filepath.Join(home, "Library", "Application Support", "oMLX", "base-path")); err == nil {
-		if base := strings.TrimSpace(string(raw)); base != "" {
-			return filepath.Join(expandHome(base), "settings.json")
+	base := os.Getenv("OMLX_BASE_PATH")
+	if base == "" {
+		raw, err := os.ReadFile(filepath.Join(home, "Library", "Application Support", "oMLX", "base-path"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", fmt.Errorf("oMLX base path: %w", err)
 		}
+		base = strings.TrimSpace(string(raw))
 	}
-	return filepath.Join(home, ".omlx", "settings.json")
-}
-
-func expandHome(path string) string {
-	if rest, ok := strings.CutPrefix(path, "~"); ok {
-		home, _ := os.UserHomeDir()
-		return home + rest
+	if base == "" {
+		return filepath.Join(home, ".omlx", "settings.json"), nil
 	}
-	return path
+	if rest, ok := strings.CutPrefix(base, "~"); ok {
+		base = home + rest
+	}
+	return filepath.Join(base, "settings.json"), nil
 }
 
 type omlxSettings struct {
@@ -61,8 +63,12 @@ type omlxSettings struct {
 // config is read on every poll: it is a small local file, and this way a
 // changed port or key is picked up without a restart.
 func (o *omlx) config() (baseURL, apiKey string, err error) {
-	data, err := os.ReadFile(o.settingsPath())
-	if os.IsNotExist(err) {
+	path, err := o.settingsPath()
+	if err != nil {
+		return "", "", err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
 		return "", "", errNotInstalled
 	}
 	if err != nil {
@@ -113,9 +119,8 @@ type omlxActivity struct {
 				CachedTokens int      `json:"cached_tokens"`
 			} `json:"prefilling"`
 			Generating []struct {
-				Tokens       int      `json:"generated_tokens"`
-				Speed        *float64 `json:"tokens_per_second"`
-				PromptTokens int      `json:"prompt_tokens"`
+				Tokens int      `json:"generated_tokens"`
+				Speed  *float64 `json:"tokens_per_second"`
 			} `json:"generating"`
 		} `json:"models"`
 	} `json:"active_models"`
@@ -140,6 +145,7 @@ func (o *omlx) read(ctx context.Context) (Server, error) {
 func omlxServer(status omlxStatus, activity omlxActivity) Server {
 	server := Server{
 		Name:               strings.TrimSpace("oMLX " + status.Version),
+		Live:               true,
 		MemoryUsed:         status.ModelMemoryUsed,
 		HasTotals:          true,
 		PromptTokens:       status.TotalPromptTokens,
@@ -161,7 +167,7 @@ func omlxServer(status omlxStatus, activity omlxActivity) Server {
 			// The tracker counts only the uncached suffix; add the cached
 			// prefix back so the progress matches the whole prompt, like oMLX's
 			// own progress events. SpecPrefill phases count other tokens.
-			prefill := Prefill{Processed: p.Processed, Total: p.Total, Speed: p.Speed, Cached: p.CachedTokens}
+			prefill := Prefill{Processed: p.Processed, Total: p.Total, Speed: p.Speed}
 			if (p.Phase == "" || p.Phase == "prefill") && p.PromptTokens > 0 && p.Total > 0 {
 				cached := min(p.CachedTokens, p.PromptTokens)
 				prefill.Total = p.PromptTokens
@@ -173,7 +179,7 @@ func omlxServer(status omlxStatus, activity omlxActivity) Server {
 			model.Prefills = append(model.Prefills, prefill)
 		}
 		for _, g := range m.Generating {
-			generation := Generation{Tokens: g.Tokens, PromptTokens: g.PromptTokens}
+			generation := Generation{Tokens: g.Tokens}
 			if g.Speed != nil {
 				generation.Speed = *g.Speed
 			}
@@ -188,26 +194,4 @@ func omlxServer(status omlxStatus, activity omlxActivity) Server {
 		server.Models = append(server.Models, model)
 	}
 	return server
-}
-
-// getJSON fetches url and decodes the response into target; apiKey may be empty.
-func getJSON(ctx context.Context, client *http.Client, url, apiKey string, target any) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	if apiKey != "" {
-		request.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		// The body may echo request details; the status code is enough.
-		io.Copy(io.Discard, io.LimitReader(response.Body, 1<<16))
-		return fmt.Errorf("HTTP %d", response.StatusCode)
-	}
-	return json.NewDecoder(io.LimitReader(response.Body, 4<<20)).Decode(target)
 }

@@ -32,6 +32,28 @@ func TestFormatRate(t *testing.T) {
 	}
 }
 
+func TestFormatCount(t *testing.T) {
+	tests := []struct {
+		value float64
+		want  string
+	}{
+		{0, "0"},
+		{412, "412"},
+		{999.4, "999"},
+		{999.5, "1.0K"},
+		{6815.7, "6.8K"},
+		{30_100, "30K"},
+		{2_891_739, "2.9M"},
+	}
+	for _, test := range tests {
+		t.Run(test.want, func(t *testing.T) {
+			if got := formatCount(test.value); got != test.want {
+				t.Errorf("formatCount(%v) = %q, want %q", test.value, got, test.want)
+			}
+		})
+	}
+}
+
 func TestBarTextsGPU(t *testing.T) {
 	t.Run("shown when reported", func(t *testing.T) {
 		if got := barTexts(stats.Snapshot{GPU: 59, GPUOK: true}).GPU; got != "59%" {

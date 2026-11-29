@@ -2,7 +2,6 @@ package menubar
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/toniarndt/mac-status/internal/llm"
@@ -18,22 +17,41 @@ const maxModelNameLength = 26
 // make the menu taller than the screen.
 const maxRequestLines = 4
 
-// llmBarTexts is the menu bar column: "PP/41%" while a prompt is processed,
-// "GEN/65t/s" while tokens are generated, "LLM/idle" otherwise. Without a
-// running server the column is left out.
+// llmBarTexts is the menu bar column: "PP/41%" while a prompt is processed
+// ("PP/1.6K" tokens done when its size is unknown),
+// "GEN/65t/s" while tokens are generated, "LLM/load" while a model loads,
+// "LLM/–" without a loaded model, "LLM/on" when no server reports live data
+// (a loaded model may be busy) and "LLM/idle" otherwise. Without a running
+// server the column is left out.
+// shortcut: with one server with and one without live data, "idle" only covers
+// the one with live data.
 func llmBarTexts(status llm.Status) (label, value, tone string) {
 	if len(status.Servers) == 0 {
 		return "", "", ""
 	}
 	// Prefill goes first: it is what keeps the reply from starting.
-	if progress, ok := status.PrefillProgress(); ok {
-		return "PP", formatPercent(progress * 100), "green"
+	if processed, total, ok := status.PrefillTokens(); ok {
+		// Ollama does not know the prompt size while it reads it.
+		if total == 0 {
+			return "PP", formatCount(float64(processed)), "green"
+		}
+		return "PP", formatPercent(min(float64(processed)/float64(total), 1) * 100), "green"
 	}
 	if status.Generating() {
-		return "GEN", formatCount(status.GenerationSpeed()) + "t/s", "green"
+		// 0 means not measured yet (see requestLine).
+		if speed := status.GenerationSpeed(); speed > 0 {
+			return "GEN", formatCount(speed) + "t/s", "green"
+		}
+		return "GEN", "…", "green"
 	}
 	if status.Loading() {
 		return "LLM", "load", "yellow"
+	}
+	if len(status.Models()) == 0 {
+		return "LLM", "–", ""
+	}
+	if !status.Live() {
+		return "LLM", "on", ""
 	}
 	return "LLM", "idle", ""
 }
@@ -53,32 +71,34 @@ func tokenSeries(name string, values history) graphSeries {
 	}
 }
 
-// newLLMGraph shows generation and prefill speed over time, then one line per
-// loaded model with its live requests below it, the model memory and the
-// session totals. Without a running server the block is empty and hidden.
+// newLLMGraph shows the running servers next to the title, generation and
+// prefill speed over time (only for servers with live data), then per server
+// one line per loaded model with its live requests below it, the model memory
+// and the session totals. With several servers each one starts with its name
+// and memory. Without a running server the block is empty and hidden.
 func newLLMGraph(generation, prefill history, status llm.Status) menuGraph {
+	// A fixed title: hidden series are stored under it.
+	graph := menuGraph{Title: "LLM"}
 	if len(status.Servers) == 0 {
-		return menuGraph{Title: "LLM"}
+		return graph
 	}
-	names := make([]string, len(status.Servers))
-	for i, server := range status.Servers {
-		names[i] = server.Name
+	if status.Live() {
+		graph.Series = []graphSeries{tokenSeries("Gen", generation), tokenSeries("PP", prefill)}
 	}
-	graph := menuGraph{
-		Title:  strings.Join(names, " + "),
-		Series: []graphSeries{tokenSeries("Gen", generation), tokenSeries("PP", prefill)},
-	}
+	several := len(status.Servers) > 1
 	for _, server := range status.Servers {
+		graph.Header = append(graph.Header, footerPart{Text: server.Name})
+		if several {
+			graph.Footer = append(graph.Footer, modelMemoryLine(server, true))
+		}
 		for _, model := range server.Models {
 			graph.Footer = append(graph.Footer, modelLines(model)...)
 		}
-	}
-	if len(status.Models()) == 0 {
-		graph.Footer = append(graph.Footer, plainLine("No model loaded"))
-	}
-	for _, server := range status.Servers {
-		if line, ok := llmMemoryLine(server, len(status.Servers) > 1); ok {
-			graph.Footer = append(graph.Footer, line)
+		if len(server.Models) == 0 {
+			graph.Footer = append(graph.Footer, plainLine("No model loaded"))
+		}
+		if !several && server.MemoryUsed > 0 {
+			graph.Footer = append(graph.Footer, modelMemoryLine(server, false))
 		}
 		if server.HasTotals {
 			graph.Footer = append(graph.Footer, totalsLines(server)...)
@@ -130,51 +150,59 @@ func modelLines(model llm.Model) []footerLine {
 }
 
 // prefillLine: "  PP 12K/30K · 6.8K t/s · 3s" with a progress bar and "41%".
+// Without a known prompt size (Ollama) it is "  PP 1.6K tok · 812 t/s", without bar.
 func prefillLine(prefill llm.Prefill) footerLine {
-	line := plainLine(
-		fmt.Sprintf("  PP %s/%s", formatCount(float64(prefill.Processed)), formatCount(float64(prefill.Total))),
-		formatCount(prefill.Speed)+" t/s",
-	)
+	if prefill.Total == 0 {
+		return requestLine(fmt.Sprintf("  PP %s tok", formatCount(float64(prefill.Processed))), prefill.Speed)
+	}
+	line := requestLine(fmt.Sprintf("  PP %s/%s", formatCount(float64(prefill.Processed)), formatCount(float64(prefill.Total))), prefill.Speed)
 	if prefill.ETA > 0 {
 		line.Parts = append(line.Parts, footerPart{Text: formatSeconds(prefill.ETA)})
 	}
-	line.Parts[0].Tone = "green"
 	// A zero fill hides the bar, so a just-started prefill shows an empty sliver.
 	line.Fill = max(prefill.Progress(), 0.001)
 	line.FillLabel = formatPercent(prefill.Progress() * 100)
 	return line
 }
 
-// generationLine: "  Gen 412 tok · 65 t/s · ctx 30K".
+// generationLine: "  Gen 412 tok · 65 t/s".
 func generationLine(generation llm.Generation) footerLine {
-	line := plainLine(
-		fmt.Sprintf("  Gen %s tok", formatCount(float64(generation.Tokens))),
-		formatCount(generation.Speed)+" t/s",
-	)
-	if generation.PromptTokens > 0 {
-		line.Parts = append(line.Parts, footerPart{Text: "ctx " + formatCount(float64(generation.PromptTokens))})
+	return requestLine(fmt.Sprintf("  Gen %s tok", formatCount(float64(generation.Tokens))), generation.Speed)
+}
+
+// requestLine is a green request line with its speed. A speed of 0 is never
+// true while a model works but means not measured yet (Ollama needs two
+// readings), so it is left out.
+func requestLine(text string, speed float64) footerLine {
+	line := plainLine(text)
+	if speed > 0 {
+		line.Parts = append(line.Parts, footerPart{Text: formatCount(speed) + " t/s"})
 	}
 	line.Parts[0].Tone = "green"
 	return line
 }
 
-// llmMemoryLine: "Models 19.6/31.0 GB" with a fill bar when the server has a
-// limit, "Models 19.6 GB" otherwise; prefixed with the server when there are several.
-func llmMemoryLine(server llm.Server, named bool) (footerLine, bool) {
-	if server.MemoryUsed == 0 {
-		return footerLine{}, false
+// modelMemoryLine shows the model memory of a server: "Models 19.6/31.0 GB"
+// with a fill bar when the server has a limit, "Models 1.4 GB" otherwise. A named
+// line starts with the server instead ("Ollama · 1.4 GB", just "Ollama" while
+// no model is loaded).
+func modelMemoryLine(server llm.Server, named bool) footerLine {
+	if named && server.MemoryUsed == 0 {
+		return plainLine(server.Name)
 	}
-	label := "Models"
+	amount := formatGB(server.MemoryUsed)
+	if server.MemoryLimit > 0 {
+		amount = formatAmount(server.MemoryUsed, server.MemoryLimit, gibibyte)
+	}
+	line := plainLine("Models " + amount)
 	if named {
-		label = server.Name
+		line = plainLine(server.Name, amount)
 	}
-	if server.MemoryLimit == 0 {
-		return plainLine(label + " " + formatGB(server.MemoryUsed)), true
+	if server.MemoryLimit > 0 {
+		line.Fill = float64(server.MemoryUsed) / float64(server.MemoryLimit)
+		line.FillLabel = formatPercent(min(line.Fill, 1) * 100)
 	}
-	line := plainLine(label + " " + formatAmount(server.MemoryUsed, server.MemoryLimit, gibibyte))
-	line.Fill = float64(server.MemoryUsed) / float64(server.MemoryLimit)
-	line.FillLabel = formatPercent(min(line.Fill, 1) * 100)
-	return line, true
+	return line
 }
 
 // totalsLines: "Cache 5.7% · Ø PP 6.8K t/s · Ø Gen 66 t/s" and
@@ -201,35 +229,4 @@ func shortName(name string) string {
 		return name
 	}
 	return string(runes[:maxModelNameLength-1]) + "…"
-}
-
-// formatCount keeps counts to at most three digits: 412, 6.8K, 30K, 2.9M.
-func formatCount(value float64) string {
-	if value < 999.5 {
-		return fmt.Sprintf("%.0f", value)
-	}
-	units := []string{"K", "M", "G"}
-	unit := 0
-	value /= 1000
-	for value >= 999.5 && unit < len(units)-1 {
-		value /= 1000
-		unit++
-	}
-	if value < 9.95 {
-		return fmt.Sprintf("%.1f%s", value, units[unit])
-	}
-	return fmt.Sprintf("%.0f%s", value, units[unit])
-}
-
-func formatGB(bytes uint64) string {
-	return fmt.Sprintf("%.1f GB", float64(bytes)/gibibyte)
-}
-
-// formatSeconds: "8s", "2m 5s".
-func formatSeconds(seconds float64) string {
-	total := int(seconds + 0.5)
-	if total < 60 {
-		return fmt.Sprintf("%ds", total)
-	}
-	return fmt.Sprintf("%dm %ds", total/60, total%60)
 }
