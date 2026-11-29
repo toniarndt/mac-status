@@ -88,7 +88,8 @@ func TestLLMBarColumns(t *testing.T) {
 		// Claude Code: the session's model names the column; no token count while it writes.
 		{"claude code session", server(writing("mac-status · opus-5-5", 0, 108)), []string{"opus-5-5/GEN 108t/s/green"}},
 		// "…" would look cut off; a dash says there is no value yet, like "LLM/–".
-		{"claude code session, nothing known yet", server(writing("cc-test", 0, 0)), []string{"cc-test/GEN –/green"}},
+		// Before its first answer a session's model is unknown: "LLM", not the project.
+		{"claude code session, nothing known yet", server(llm.Model{Name: "cc-test", Sessions: 1, Generations: []llm.Generation{{}}}), []string{"LLM/GEN –/green"}},
 		// Ollama does not know the prompt size while it reads it: show the tokens done.
 		{"prefill size unknown", server(llm.Model{Name: "llama3:8b", Prefills: []llm.Prefill{{Processed: 1556}}}), []string{"llama3:8b/PP 1.6K/green"}},
 		{"stalled", server(stalled), []string{"Qwen3.8-27B/GEN 2.5K stalled/yellow"}},
