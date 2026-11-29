@@ -9,8 +9,8 @@
 set -eu
 
 repository=toniarndt/mac-status
-# The branch whose bin/ is downloaded; set back to main before merging.
-branch=feat/llm-activity
+# The branch whose bin/ is downloaded.
+branch=main
 binary_name=mac-status-darwin-arm64
 local_dir="${1:-}"
 label=com.github.toniarndt.mac-status
