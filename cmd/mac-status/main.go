@@ -8,5 +8,6 @@ import "github.com/toniarndt/mac-status/internal/menubar"
 var version = "dev"
 
 func main() {
+	go exitWhenReplaced()
 	menubar.Run(version)
 }

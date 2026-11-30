@@ -27,7 +27,7 @@ brew install toniarndt/tap/mac-status
 brew services start mac-status
 ```
 
-`brew services` starts mac-status at login and restarts it after a crash. Update with `brew upgrade mac-status`.
+`brew services` starts mac-status at login and restarts it after a crash. Update with `brew upgrade mac-status`; the running mac-status then restarts itself with the new version.
 
 ### Switching from the install script
 
