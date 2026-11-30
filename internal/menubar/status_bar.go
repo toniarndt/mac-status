@@ -149,16 +149,19 @@ static void showStatus(NSDictionary *bar) {
 		bar[@"sent"] ?: @"", bar[@"received"] ?: @""]];
 }
 
-// While the menu is open the item is not redrawn: macOS closes the menu when
-// the item changes its width, which a new value can do (a third digit, a badge). The last update waits here and is shown when the menu closes.
+// While the menu is open the item is only redrawn at the same width: macOS
+// closes the menu when the item changes its width, which a new value can do
+// (a third digit, a badge). Such an update waits here and is shown when the
+// menu closes; one of the same width, like most new readings, shows at once.
 static BOOL menuOpen = NO;
 static NSDictionary *pendingBar;
 
 static void updateStatus(NSDictionary *bar) {
-	if (menuOpen) {
+	if (menuOpen && renderStatus(bar).size.width != statusItem.button.image.size.width) {
 		pendingBar = bar;
 		return;
 	}
+	pendingBar = nil;
 	showStatus(bar);
 }
 
