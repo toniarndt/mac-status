@@ -4,7 +4,7 @@ package main
 
 import "github.com/toniarndt/mac-status/internal/menubar"
 
-// version is set by scripts/build.sh; other builds show "dev".
+// version is set at build time (-ldflags "-X main.version=…"); other builds show "dev".
 var version = "dev"
 
 func main() {
