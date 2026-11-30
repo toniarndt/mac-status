@@ -4,7 +4,7 @@
 <h1 align="center">mac-status</h1>
 <p align="center">A small menu bar helper that shows what your Mac is busy with.</p>
 <p align="center">
-  <img src="docs/menu-bar.png" alt="CPU, RAM, GPU and network in the menu bar" width="251">
+  <img src="docs/menu-bar.png" alt="CPU, RAM, GPU and network in the menu bar" width="131">
   <br>
   <img src="docs/menu.png" alt="The mac-status menu with usage, network, disk and battery" width="261">
 </p>
@@ -16,7 +16,7 @@
 
 Tip: click a label in a graph, like `RAM 64%`, to hide that line.
 
-Looking for local LLM and Claude Code activity? That moved to its own menu bar app, [llm-status](https://github.com/toniarndt/llm-status).
+Want to see what your local LLMs and Claude Code are doing? Use the companion app [llm-status](https://github.com/toniarndt/llm-status).
 
 ## Install
 
