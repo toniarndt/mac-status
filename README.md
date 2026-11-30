@@ -20,26 +20,35 @@ Want to see what your local LLMs and Claude Code are doing? Use the companion ap
 
 ## Install
 
-Needs a Mac with Apple Silicon.
+Needs a Mac with Apple Silicon and [Homebrew](https://brew.sh).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/toniarndt/mac-status/main/install.sh | sh
+brew install toniarndt/tap/mac-status
+brew services start mac-status
 ```
 
-The script downloads the prebuilt binary to `~/.local/bin`, checks its SHA-256 and adds a LaunchAgent that starts mac-status at login and restarts it after a crash. Run the same command again to update.
+`brew services` starts mac-status at login and restarts it after a crash. Update with `brew upgrade mac-status`.
 
-## Uninstall
+### Switching from the install script
+
+Earlier versions were installed with a script. Remove that copy before installing with Homebrew, or two mac-status items will run:
 
 ```sh
 launchctl bootout gui/$(id -u)/com.github.toniarndt.mac-status; rm -f ~/Library/LaunchAgents/com.github.toniarndt.mac-status.plist ~/.local/bin/mac-status ~/Library/Logs/mac-status.log
 ```
 
-## Troubleshooting
-
-Errors are written to `~/Library/Logs/mac-status.log`. To restart mac-status:
+## Uninstall
 
 ```sh
-launchctl kickstart -k gui/$(id -u)/com.github.toniarndt.mac-status
+brew services stop mac-status; brew uninstall mac-status
+```
+
+## Troubleshooting
+
+Errors are written to `$(brew --prefix)/var/log/mac-status.log`. To restart mac-status:
+
+```sh
+brew services restart mac-status
 ```
 
 ## License
