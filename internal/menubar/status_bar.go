@@ -16,9 +16,9 @@ static NSInteger infoItemCount = 0;
 
 @class GraphView;
 
-// Graph menu items: usage, LLM, network, disk, battery, system line, version line
+// Graph menu items: usage, network, disk, battery, system line, version line
 // (see the graph indexes in Go).
-#define graphCount 7
+#define graphCount 6
 static GraphView *graphViews[graphCount];
 // Roughly the left inset of menu item text, so graphs line up with the info lines.
 static const CGFloat graphInset = 16;
@@ -49,18 +49,6 @@ static BOOL isHighLoad(NSString *tone) {
 	return [tone isEqualToString:@"orange"] || [tone isEqualToString:@"red"];
 }
 
-// The widest of texts in the menu bar font; "" for none.
-static NSString *widestText(NSArray<NSString *> *texts) {
-	NSDictionary *attributes = barAttributes(NSColor.labelColor);
-	NSString *widest = @"";
-	for (NSString *text in texts) {
-		if ([text sizeWithAttributes:attributes].width > [widest sizeWithAttributes:attributes].width) {
-			widest = text;
-		}
-	}
-	return widest;
-}
-
 // Width of text, at least that of reserved, so the item does not resize on every update.
 static CGFloat fittedWidth(NSString *text, NSString *reserved, NSDictionary *attributes) {
 	return ceil(MAX([text sizeWithAttributes:attributes].width, [reserved sizeWithAttributes:attributes].width));
@@ -81,13 +69,12 @@ static void drawStacked(NSString *top, NSString *bottom, CGFloat x, CGFloat heig
 	[top drawAtPoint:NSMakePoint(x, bottomY + lineHeight) withAttributes:topAttributes];
 }
 
-// Renders the columns "CPU/12%", "RAM/61%", "GPU/5%", "Qwen3.8-27B/GEN 2.5K 65t/s" and "↑/↓ rates" from the
+// Renders the columns "CPU/12%", "RAM/61%", "GPU/5%" and "↑/↓ rates" from the
 // fields of statusBarTexts in Go. Normally it is a template image, so macOS tints
 // it for light mode, dark mode and the highlighted state. When a value has a tone,
-// the image is drawn in color instead: dynamic label color for the text, an
-// orange or red badge for high load, green text for LLM activity and yellow
-// text for a model that is loading.
-// A missing gpu or llm leaves that column out.
+// the image is drawn in color instead: dynamic label color for the text and an
+// orange or red badge for high load.
+// A missing gpu leaves that column out.
 static NSImage *renderStatus(NSDictionary *bar) {
 	NSString *gpu = bar[@"gpu"];
 	// Each column: top line, bottom line, the text whose width it reserves, and
@@ -97,11 +84,6 @@ static NSImage *renderStatus(NSDictionary *bar) {
 	[columns addObject:@[@"RAM", bar[@"memory"] ?: @"", @"00%", bar[@"memoryTone"] ?: @""]];
 	if (gpu.length > 0) {
 		[columns addObject:@[@"GPU", gpu, @"00%", bar[@"gpuTone"] ?: @""]];
-	}
-	// One column per working model (llmColumn in Go), as wide as the widest text
-	// of its reserve, so it keeps its width while the numbers change.
-	for (NSDictionary *llm in arrayOrEmpty(bar[@"llm"])) {
-		[columns addObject:@[llm[@"label"] ?: @"", llm[@"value"] ?: @"", widestText(arrayOrEmpty(llm[@"reserve"])), llm[@"tone"] ?: @""]];
 	}
 	[columns addObject:@[[@"↑" stringByAppendingString:bar[@"sent"] ?: @""],
 		[@"↓" stringByAppendingString:bar[@"received"] ?: @""], @"↑999M", @""]];
@@ -162,18 +144,13 @@ static void showStatus(NSDictionary *bar) {
 	statusItem.button.image = renderStatus(bar);
 	NSString *gpu = bar[@"gpu"];
 	NSString *gpuLabel = gpu.length > 0 ? [NSString stringWithFormat:@", GPU %@", spokenValue(gpu, bar[@"gpuTone"])] : @"";
-	NSMutableString *llmLabel = [NSMutableString string];
-	for (NSDictionary *llm in arrayOrEmpty(bar[@"llm"])) {
-		[llmLabel appendFormat:@", %@ %@", llm[@"label"] ?: @"", llm[@"value"] ?: @""];
-	}
-	[statusItem.button setAccessibilityLabel:[NSString stringWithFormat:@"CPU %@, RAM %@%@%@, upload %@, download %@",
-		spokenValue(bar[@"cpu"], bar[@"cpuTone"]), spokenValue(bar[@"memory"], bar[@"memoryTone"]), gpuLabel, llmLabel,
+	[statusItem.button setAccessibilityLabel:[NSString stringWithFormat:@"CPU %@, RAM %@%@, upload %@, download %@",
+		spokenValue(bar[@"cpu"], bar[@"cpuTone"]), spokenValue(bar[@"memory"], bar[@"memoryTone"]), gpuLabel,
 		bar[@"sent"] ?: @"", bar[@"received"] ?: @""]];
 }
 
 // While the menu is open the item is not redrawn: macOS closes the menu when
-// the item changes its width, which a new value can do (a third digit, a badge,
-// the LLM column). The last update waits here and is shown when the menu closes.
+// the item changes its width, which a new value can do (a third digit, a badge). The last update waits here and is shown when the menu closes.
 static BOOL menuOpen = NO;
 static NSDictionary *pendingBar;
 
@@ -698,12 +675,11 @@ func setStatus(bar statusBarTexts, menuLines []string) {
 // Graph slots in the menu, top to bottom; graphCount in C must match.
 const (
 	usageGraphIndex   = 0
-	llmGraphIndex     = 1
-	networkGraphIndex = 2
-	diskGraphIndex    = 3
-	batteryGraphIndex = 4
-	systemGraphIndex  = 5
-	versionGraphIndex = 6
+	networkGraphIndex = 1
+	diskGraphIndex    = 2
+	batteryGraphIndex = 3
+	systemGraphIndex  = 4
+	versionGraphIndex = 5
 )
 
 // graphErrors keeps a failing graph from writing the same error every 2 seconds.

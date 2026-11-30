@@ -3,11 +3,9 @@
 package menubar
 
 import (
-	"sync/atomic"
 	"time"
 
 	"github.com/toniarndt/mac-status/internal/errlog"
-	"github.com/toniarndt/mac-status/internal/llm"
 	"github.com/toniarndt/mac-status/internal/stats"
 )
 
@@ -18,7 +16,6 @@ const updateInterval = 2 * time.Second
 // which this package locks in its init, so call Run from main.
 func Run(version string) {
 	go updateLoop(version)
-	go llmUpdateLoop()
 	runStatusBar()
 }
 
@@ -36,7 +33,7 @@ func updateLoop(version string) {
 		current, err := sampler.Sample()
 		sampleErrors.Report(err)
 		if err != nil {
-			setStatus(withLLMColumn(unknownStatus), []string{"Could not read stats (see log)"})
+			setStatus(unknownStatus, []string{"Could not read stats (see log)"})
 			continue
 		}
 		cpu.push(current.CPU)
@@ -46,39 +43,12 @@ func updateLoop(version string) {
 		sent.push(current.SendRate)
 		read.push(current.ReadRate)
 		written.push(current.WriteRate)
-		setStatus(withLLMColumn(barTexts(current)), nil)
+		setStatus(barTexts(current), nil)
 		setGraph(usageGraphIndex, newUsageGraph(cpu, memory, gpu, current))
 		setGraph(networkGraphIndex, newNetworkGraph(received, sent))
 		setGraph(diskGraphIndex, newDiskGraph(read, written, current.Disk))
 		setGraph(batteryGraphIndex, newBatteryGraph(current.Battery, current.System))
 		setGraph(systemGraphIndex, newSystemGraph(current.System))
 		setGraph(versionGraphIndex, newVersionGraph(version))
-	}
-}
-
-// latestLLMStatus hands the last LLM reading to updateLoop, which draws the
-// menu bar item with the LLM column in it.
-var latestLLMStatus atomic.Pointer[llm.Status]
-
-// withLLMColumn fills the LLM column of texts from the last LLM reading.
-func withLLMColumn(texts statusBarTexts) statusBarTexts {
-	if llmStatus := latestLLMStatus.Load(); llmStatus != nil {
-		texts.LLM = llmBarColumns(*llmStatus, time.Now())
-	}
-	return texts
-}
-
-// llmUpdateLoop polls the LLM servers apart from the Mac's own stats, so a slow
-// server does not delay them and a failing stats read does not stop the LLM block.
-func llmUpdateLoop() {
-	monitor := llm.NewMonitor()
-	generation, prefill := newHistory(), newHistory()
-	ticker := time.NewTicker(updateInterval)
-	for range ticker.C {
-		status := monitor.Read()
-		latestLLMStatus.Store(&status)
-		generation.push(status.GenerationSpeed())
-		prefill.push(status.PrefillSpeed())
-		setGraph(llmGraphIndex, newLLMGraph(generation, prefill, status))
 	}
 }
